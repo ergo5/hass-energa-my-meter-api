@@ -1,5 +1,11 @@
 # Changelog
 
+## v4.16.2-beta.1 (2026-12-11) - Pre-release
+
+### 🐛 Bug Fixes
+- **#41 — Meters without initial readings (`total_plus <= 0` / `None`):** Added shared `filter_active_meters()` helper across `sensor.py`, `__init__.py`, and `config_flow.py`. When at least one meter has `total_plus > 0`, inactive meters are skipped with a `WARNING` log; when no meter has readings yet (e.g. a brand-new contract), sensors are still created using OBIS-capable meters or all returned meters.
+- **Additional `null` guards in `api.py`:** Guarded `dealer`, `zone`, `obis`, and `zones` against explicit `null` values in Energa JSON responses.
+
 ## v4.16.1 (2026-12-11)
 
 ### 🐛 Bug Fixes
