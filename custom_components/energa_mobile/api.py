@@ -304,7 +304,7 @@ class EnergaAPI:
             # On DST spring-forward, the API returns 23 points (not 24)
             # with correct Unix timestamps for each hour.
             for key in keys:
-                for item in day_data.get(key, []):
+                for item in day_data.get(key) or []:
                     # With include_timestamps=True, items are
                     # (value, timestamp_ms) tuples
                     if isinstance(item, (list, tuple)):
@@ -355,7 +355,7 @@ class EnergaAPI:
             raise EnergaConnectionError("Empty response in fetch_all_meters")
 
         meters_found = []
-        for mp in data["response"].get("meterPoints", []):
+        for mp in data["response"].get("meterPoints") or []:
             # 1) PPE code — nested agreementPoints are per-meter and reliable
             nested_ag = mp.get("agreementPoints") or []
             ppe = next(
@@ -426,7 +426,7 @@ class EnergaAPI:
             total_plus_sum = 0.0
             total_minus_sum = 0.0
             zone_numbers_seen = set()
-            for m in mp.get("lastMeasurements", []):
+            for m in mp.get("lastMeasurements") or []:
                 zone_name = m.get("zone", "")
                 value = float(m.get("value", 0))
                 if "A+" in zone_name:
@@ -459,7 +459,7 @@ class EnergaAPI:
                     meter_obj["zone_count"],
                 )
 
-            for obj in mp.get("meterObjects", []):
+            for obj in mp.get("meterObjects") or []:
                 if obj.get("obis", "").startswith("1-0:1.8.0"):
                     meter_obj["obis_plus"] = obj.get("obis")
                 elif obj.get("obis", "").startswith("1-0:2.8.0"):
