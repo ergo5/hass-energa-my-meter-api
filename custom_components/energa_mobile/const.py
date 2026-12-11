@@ -68,3 +68,42 @@ def get_price_for_key(
             return float(options[meter_key])
 
     return float(options.get(conf_key, default_val))
+
+
+def filter_active_meters(meters: list[dict] | None, logger=None) -> list[dict]:
+    """Select active meters from API meter list.
+
+    Prefers meters with positive ``total_plus`` readings so inactive/archived
+    PPEs on multi-meter accounts are excluded. If no meter has readings yet
+    (e.g. a brand-new contract on day one), falls back to meters with OBIS
+    objects or all returned meters so sensors are still created.
+    """
+    if not meters:
+        return []
+
+    active = [
+        m
+        for m in meters
+        if m.get("total_plus") and float(m.get("total_plus", 0)) > 0
+    ]
+
+    if active:
+        if logger is not None and len(active) < len(meters):
+            for m in meters:
+                if m not in active:
+                    logger.warning(
+                        "Energa: Skipping meter %s (PPE: %s) - no positive import reading yet (total_plus=%s)",
+                        m.get("meter_serial") or m.get("meter_point_id"),
+                        m.get("ppe", "Unknown"),
+                        m.get("total_plus"),
+                    )
+        return active
+
+    with_obis = [m for m in meters if m.get("obis_plus") or m.get("obis_minus")]
+    fallback = with_obis if with_obis else list(meters)
+    if logger is not None:
+        logger.warning(
+            "Energa: No meters have positive readings yet; creating sensors for %d meter(s) without initial readings",
+            len(fallback),
+        )
+    return fallback

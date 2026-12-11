@@ -42,6 +42,7 @@ from .const import (
     DEFAULT_BALANCE_BASELINE,
     DEFAULT_PROSUMER_COEFFICIENT,
     DOMAIN,
+    filter_active_meters,
     get_price_for_key,
 )
 
@@ -85,16 +86,8 @@ async def async_setup_entry(
         _LOGGER.error("Energa: Failed to fetch meters for setup: %s", err)
         meters_list = []
 
-    # Filter active meters (total_plus > 0)
-    meters_to_process = (
-        [
-            m
-            for m in meters_list
-            if m.get("total_plus") and float(m.get("total_plus", 0)) > 0
-        ]
-        if meters_list
-        else []
-    )
+    # Filter active meters (prefers total_plus > 0, falls back on new contracts)
+    meters_to_process = filter_active_meters(meters_list, logger=_LOGGER)
 
     _LOGGER.info(
         "Energa: Creating sensors for %d active meters", len(meters_to_process)
@@ -498,11 +491,7 @@ class EnergaCoordinator(DataUpdateCoordinator):
             meters = await self.api.async_get_data(force_refresh=True)
 
             # Filter active meters
-            active_meters = [
-                m
-                for m in meters
-                if m.get("total_plus") and float(m.get("total_plus", 0)) > 0
-            ]
+            active_meters = filter_active_meters(meters)
 
             for meter in active_meters:
                 meter_id = meter["meter_point_id"]

@@ -31,6 +31,7 @@ from .const import (
     DEFAULT_IMPORT_PRICE_2,
     DEFAULT_PROSUMER_COEFFICIENT,
     DOMAIN,
+    filter_active_meters,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -243,10 +244,7 @@ class EnergaOptionsFlow(config_entries.OptionsFlow):
         )
         api = entry_data.get("api") if isinstance(entry_data, dict) else None
         if api and api._meters_data:
-            return [
-                m for m in api._meters_data
-                if m.get("total_plus") and float(m.get("total_plus", 0)) > 0
-            ]
+            return filter_active_meters(api._meters_data)
         return []
 
     async def async_step_prices(self, user_input=None):
@@ -385,11 +383,7 @@ class EnergaOptionsFlow(config_entries.OptionsFlow):
                         description_placeholders={"error": str(err)},
                     )
 
-            active_meters = [
-                m
-                for m in meters
-                if m.get("total_plus") and float(m.get("total_plus", 0)) > 0
-            ]
+            active_meters = filter_active_meters(meters)
 
             # FIX: Pass full meter dict, not just ID
             for meter in active_meters:

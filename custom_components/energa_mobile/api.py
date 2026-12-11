@@ -395,7 +395,7 @@ class EnergaAPI:
             # Contract date from top-level agreement (dealer.start)
             c_date = None
             try:
-                start_ts = ag.get("dealer", {}).get("start")
+                start_ts = (ag.get("dealer") or {}).get("start")
                 if start_ts:
                     c_date = datetime.fromtimestamp(int(start_ts) / 1000).date()
             except (ValueError, TypeError, OSError):
@@ -427,8 +427,8 @@ class EnergaAPI:
             total_minus_sum = 0.0
             zone_numbers_seen = set()
             for m in mp.get("lastMeasurements") or []:
-                zone_name = m.get("zone", "")
-                value = float(m.get("value", 0))
+                zone_name = m.get("zone") or ""
+                value = float(m.get("value") or 0)
                 if "A+" in zone_name:
                     total_plus_sum += value
                     if "strefa 1" in zone_name:
@@ -460,10 +460,11 @@ class EnergaAPI:
                 )
 
             for obj in mp.get("meterObjects") or []:
-                if obj.get("obis", "").startswith("1-0:1.8.0"):
-                    meter_obj["obis_plus"] = obj.get("obis")
-                elif obj.get("obis", "").startswith("1-0:2.8.0"):
-                    meter_obj["obis_minus"] = obj.get("obis")
+                obis = obj.get("obis") or ""
+                if obis.startswith("1-0:1.8.0"):
+                    meter_obj["obis_plus"] = obis
+                elif obis.startswith("1-0:2.8.0"):
+                    meter_obj["obis_minus"] = obis
             meters_found.append(meter_obj)
         return meters_found
 
@@ -495,7 +496,7 @@ class EnergaAPI:
             data = await self._api_get(CHART_ENDPOINT, params=params)
             results = []
             for p in data["response"]["mainChart"]:
-                zones = p.get("zones", [])
+                zones = p.get("zones") or []
                 if zone_index is not None:
                     # Specific zone
                     val = zones[zone_index] if zone_index < len(zones) else None

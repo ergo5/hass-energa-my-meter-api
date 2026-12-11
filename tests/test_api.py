@@ -193,3 +193,53 @@ class TestApiGetRetry:
 
         assert result == {"response": "data"}
         assert api._session is new_session
+
+
+class TestNullApiResponses:
+    """Tests for null lists/objects in Energa API JSON responses (#41, #42)."""
+
+    @pytest.mark.asyncio
+    async def test_fetch_all_meters_null_meter_points(self, api):
+        """Returns [] when meterPoints is explicitly null."""
+        api._api_get = AsyncMock(
+            return_value={"success": True, "response": {"meterPoints": None}}
+        )
+        assert await api._fetch_all_meters() == []
+
+    @pytest.mark.asyncio
+    async def test_fetch_all_meters_null_nested_fields(self, api):
+        """Handles null lastMeasurements, meterObjects, and dealer cleanly."""
+        api._api_get = AsyncMock(
+            return_value={
+                "success": True,
+                "response": {
+                    "agreementPoints": [{"code": "PPE1", "dealer": None}],
+                    "meterPoints": [
+                        {
+                            "id": "123",
+                            "dev": "DEV1",
+                            "tariff": "G12w",
+                            "agreementPoints": None,
+                            "lastMeasurements": None,
+                            "meterObjects": None,
+                        }
+                    ],
+                },
+            }
+        )
+        meters = await api._fetch_all_meters()
+        assert len(meters) == 1
+        assert meters[0]["total_plus"] is None
+        assert meters[0]["obis_plus"] is None
+
+    @pytest.mark.asyncio
+    async def test_fetch_chart_null_zones(self, api):
+        """Handles null zones inside mainChart points."""
+        api._api_get = AsyncMock(
+            return_value={
+                "success": True,
+                "response": {"mainChart": [{"tm": 1700000000000, "zones": None}]},
+            }
+        )
+        points = await api._fetch_chart("123", "1-0:1.8.0*255", 1700000000000, include_timestamps=True)
+        assert points == [(0.0, 1700000000000)]

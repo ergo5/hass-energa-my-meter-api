@@ -38,6 +38,7 @@ from .const import (
     CONF_USERNAME,
     DOMAIN,
     MAX_HOURLY_KWH,
+    filter_active_meters,
     get_price_for_key,
 )
 
@@ -140,11 +141,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             return
 
         # Filter active meters
-        active_meters = [
-            m
-            for m in meters
-            if m.get("total_plus") and float(m.get("total_plus", 0)) > 0
-        ]
+        active_meters = filter_active_meters(meters)
 
         if not active_meters:
             _LOGGER.warning("No active meters found")
