@@ -1,5 +1,14 @@
 # Changelog
 
+## v4.16.1 (2026-12-11)
+
+### 🐛 Bug Fixes
+- **#41 / #42 — Guard against `null` lists in API responses:** Replaced `dict.get(key, [])` with `dict.get(key) or []` in `api.py` (`meterPoints`, `lastMeasurements`, `meterObjects`, and hourly chart keys). Prevents setup crash (`'NoneType' object is not iterable`) when the Energa API returns explicit `null` values (e.g., new contracts with no readings yet). Thanks to `@kbkawalec42-prog` for the report and PR!
+
+### 🎨 Assets & Docs
+- **#39 — Local brand assets:** Added `brand/icon.png`, `brand/icon@2x.png`, and `brand/logo.png` inside `custom_components/energa_mobile/brand/`.
+- **README:** Added "Which Edition to Choose" section linking to the `lkusinski/hass-energa-my-meter-api-net` Pro fork.
+
 ## v4.15.2 (2026-07-15)
 
 ### 🐛 Bug Fixes
