@@ -367,62 +367,35 @@
       </div>
     </section>
 
-    <!-- Standard vs Pro -->
+    <!-- Why our integration / Specialized note -->
     <section id="compare">
       <div class="container">
         <div class="section-head">
-          <h2 data-i18n="compareTitle">Którą edycję wybrać?</h2>
+          <h2 data-i18n="compareTitle">Dlaczego warto wybrać właśnie tę wersję?</h2>
           <p data-i18n="compareSub">
-            Standard (ergo5) stawia na lekkość i oficjalną dystrybucję w HACS Default. Dla zaawansowanych prosumentów istnieje też fork Pro.
+            To oficjalna, lekka i rekomendowana integracja dla większości użytkowników Energa Operator w Home Assistant.
           </p>
         </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th data-i18n="thFeature">Funkcja</th>
-                <th data-i18n="thStd">Standard (ergo5)</th>
-                <th data-i18n="thPro">Pro (lkusinski)</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td data-i18n="c1">Dystrybucja HACS</td>
-                <td data-i18n="c1s">Oficjalne repozytorium Default</td>
-                <td data-i18n="c1p">Custom Repository</td>
-              </tr>
-              <tr>
-                <td data-i18n="c2">Architektura</td>
-                <td data-i18n="c2s">Wyłącznie natywne Storage API HA</td>
-                <td data-i18n="c2p">Własne SQLite + recorder</td>
-              </tr>
-              <tr>
-                <td data-i18n="c3">Panel Energia (A+ / A-) i taryfy G11/G12/G12w</td>
-                <td>✅</td>
-                <td>✅</td>
-              </tr>
-              <tr>
-                <td data-i18n="c4">Śledzenie kosztów (PLN)</td>
-                <td data-i18n="c4s">Stałe stawki strefowe</td>
-                <td data-i18n="c4p">Pełna symulacja rachunku</td>
-              </tr>
-              <tr>
-                <td data-i18n="c5">Wirtualny magazyn (FIFO 12 mies.)</td>
-                <td>❌</td>
-                <td>✅</td>
-              </tr>
-              <tr>
-                <td data-i18n="c6">Ceny dynamiczne (PSE RCEm)</td>
-                <td>❌</td>
-                <td>✅</td>
-              </tr>
-              <tr>
-                <td data-i18n="c7">Automatyczny dashboard Lovelace</td>
-                <td>❌</td>
-                <td>✅</td>
-              </tr>
-            </tbody>
-          </table>
+        <div class="grid-2">
+          <article class="card" style="border-color: color-mix(in srgb, var(--accent) 45%, transparent);">
+            <div class="badges" style="margin-bottom: 0.75rem;">
+              <span class="badge badge-green" data-i18n="recBadge">Rekomendowana (HACS Default)</span>
+            </div>
+            <h3 data-i18n="recTitle">Energa My Meter API (ergo5)</h3>
+            <ul style="margin: 0.5rem 0 0; padding-left: 1.2rem; color: var(--text-muted); display: grid; gap: 0.45rem; font-size: 0.93rem;">
+              <li data-i18n="rec1">Oficjalnie w HACS Default — instalacja 1 kliknięciem bez ręcznego dodawania repozytorium</li>
+              <li data-i18n="rec2">Czysta architektura oparta wyłącznie o natywne API Home Assistanta (bez grzebania w SQLite/recorderze)</li>
+              <li data-i18n="rec3">Bezproblemowy Panel Energia (G11, G12, G12w, G12r), koszty w PLN i samonaprawa historii</li>
+              <li data-i18n="rec4">Najlepszy wybór dla odbiorców oraz prosumentów rozliczających się w Panelu Energia</li>
+            </ul>
+          </article>
+          <article class="card">
+            <div class="badges" style="margin-bottom: 0.75rem;">
+              <span class="badge" data-i18n="altBadge">Wariant niszowy</span>
+            </div>
+            <h3 data-i18n="altTitle">Kiedy rozważyć fork lkusinski?</h3>
+            <p data-i18n-html="altBody" style="margin-top: 0.5rem;"></p>
+          </article>
         </div>
       </div>
     </section>
