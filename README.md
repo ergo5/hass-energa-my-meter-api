@@ -5,9 +5,12 @@
 <h1 align="center">Energa My Meter API Integration for Home Assistant</h1>
 
 
-![GitHub Release](https://img.shields.io/github/v/release/ergo5/hass-energa-my-meter-api)
+[![GitHub Release](https://img.shields.io/github/v/release/ergo5/hass-energa-my-meter-api)](https://github.com/ergo5/hass-energa-my-meter-api/releases)
 [![HACS](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://github.com/hacs/integration)
+[![Website](https://img.shields.io/badge/docs-GitHub_Pages-0ea5e9.svg)](https://ergo5.github.io/hass-energa-my-meter-api/)
 ![API](https://img.shields.io/badge/data_source-Native_API-blue)
+
+🌐 **Interactive Setup Guide & Documentation (PL / EN):** [ergo5.github.io/hass-energa-my-meter-api](https://ergo5.github.io/hass-energa-my-meter-api/)
 
 🇵🇱 This integration is designed for customers of **Energa Operator** — a regional electricity distributor serving **northern Poland** (Pomorze, Warmia-Mazury, Kujawsko-Pomorskie).
 
