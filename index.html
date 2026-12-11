@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="pl" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Energa My Meter API — Integracja Home Assistant (HACS)</title>
+  <meta
+    name="description"
+    content="Oficjalna w HACS integracja Energa Mój Licznik dla Home Assistant. Natywne REST API bez scrapingu, obsługa G11/G12/G12w, koszty w PLN i samonaprawa historii Panelu Energia."
+  />
+  <meta property="og:title" content="Energa My Meter API — Home Assistant (HACS)" />
+  <meta
+    property="og:description"
+    content="Natywna integracja Energa Operator (Mój Licznik) dla Home Assistant: Panel Energia, taryfy G11/G12/G12w, koszty PLN i bilans prosumencki."
+  />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://ergo5.github.io/hass-energa-my-meter-api/" />
+  <link rel="canonical" href="https://ergo5.github.io/hass-energa-my-meter-api/" />
+  <link rel="icon" type="image/png" href="assets/icon.png" />
+  <link rel="stylesheet" href="styles.css" />
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a href="#" class="brand">
+        <img src="assets/icon.png" alt="Energa My Meter Icon" />
+        <span>Energa My Meter API</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features" data-i18n="navFeatures">Funkcje</a>
+        <a href="#setup" data-i18n="navSetup">Konfiguracja</a>
+        <a href="#sensors" data-i18n="navSensors">Sensory</a>
+        <a href="#faq" data-i18n="navFaq">FAQ</a>
+        <a href="#compare" data-i18n="navCompare">Edycje</a>
+      </nav>
+      <div class="nav-controls">
+        <button id="lang-toggle" class="icon-btn" type="button">🇬🇧 EN</button>
+        <button id="theme-toggle" class="icon-btn" type="button">☀️ Light</button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero -->
+    <section class="hero" style="border-top: none;">
+      <div class="container hero-grid">
+        <div>
+          <div class="badges">
+            <span class="badge badge-green" data-i18n="badgeHacs">HACS Default</span>
+            <span class="badge badge-accent" data-i18n="badgeApi">Natywne REST API</span>
+            <span class="badge" data-i18n="badgeRegion">Energa Operator (PL)</span>
+          </div>
+          <h1 data-i18n="heroTitle">Energa Mój Licznik w Home Assistant — stabilnie i bez scrapingu</h1>
+          <p class="hero-lead" data-i18n="heroLead">
+            Oficjalna w HACS integracja dla klientów Energa Operator. Łączy się bezpośrednio z natywnym REST API Mój Licznik, automatycznie liczy koszty w PLN i naprawia luki w historii Panelu Energia.
+          </p>
+          <div class="cta-row">
+            <a
+              class="btn btn-primary"
+              href="https://my.home-assistant.io/redirect/hacs_repository/?owner=ergo5&repository=hass-energa-my-meter-api&category=integration"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-i18n="ctaHacs"
+            >
+              Dodaj w HACS (My Home Assistant)
+            </a>
+            <a class="btn btn-secondary" href="#setup" data-i18n="ctaGuide">Instrukcja konfiguracji</a>
+            <a
+              class="btn btn-secondary"
+              href="https://github.com/ergo5/hass-energa-my-meter-api"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-i18n="ctaGithub"
+            >
+              GitHub
+            </a>
+          </div>
+        </div>
+
+        <div class="hero-card">
+          <img src="assets/logo.png" alt="Energa My Meter API Logo" />
+          <div class="hero-stats">
+            <div>
+              <div class="stat-val" data-i18n="statInstallsVal">130+</div>
+              <div class="stat-lbl" data-i18n="statInstallsLbl">aktywnych instancji HA</div>
+            </div>
+            <div>
+              <div class="stat-val" data-i18n="statTariffsVal">G11 / G12 / G12w</div>
+              <div class="stat-lbl" data-i18n="statTariffsLbl">obsługiwane taryfy</div>
+            </div>
+            <div>
+              <div class="stat-val" data-i18n="statGranularityVal">1h</div>
+              <div class="stat-lbl" data-i18n="statGranularityLbl">statystyki godzinowe</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features -->
+    <section id="features">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="featuresTitle">Dlaczego ta integracja?</h2>
+          <p data-i18n="featuresSub">
+            Zaprojektowana pod kątem stabilności, zgodności z oficjalnym HACS Default i bezbłędnych statystyk w Panelu Energia.
+          </p>
+        </div>
+        <div class="grid-3">
+          <article class="card">
+            <div class="card-icon">📡</div>
+            <h3 data-i18n="f1Title">Natywne REST API</h3>
+            <p data-i18n="f1Desc">
+              Bezpośrednia komunikacja z API Energa Mój Licznik — lekkie odpowiedzi JSON zamiast kruchego parsowania HTML.
+            </p>
+          </article>
+          <article class="card">
+            <div class="card-icon">📊</div>
+            <h3 data-i18n="f2Title">Gotowa pod Panel Energia</h3>
+            <p data-i18n="f2Desc">
+              Dedykowane encje statystyczne Panel Energia gwarantujące spójne wykresy bez nagłych skoków (spike-free).
+            </p>
+          </article>
+          <article class="card">
+            <div class="card-icon">💰</div>
+            <h3 data-i18n="f3Title">Automatyczne koszty i rekompensata</h3>
+            <p data-i18n="f3Desc">
+              Wylicza koszty poboru oraz skumulowaną rekompensatę za eksport w PLN dla taryf 1- i 2-strefowych.
+            </p>
+          </article>
+          <article class="card">
+            <div class="card-icon">🔌</div>
+            <h3 data-i18n="f4Title">Taryfy G11, G12, G12w, G12r</h3>
+            <p data-i18n="f4Desc">
+              Automatyczne wykrywanie licznika dwustrefowego oraz osobne rozliczanie strefy szczytowej i pozaszczytowej.
+            </p>
+          </article>
+          <article class="card">
+            <div class="card-icon">🛠️</div>
+            <h3 data-i18n="f5Title">Samonaprawa historii (Self-Healing)</h3>
+            <p data-i18n="f5Desc">
+              Funkcja Download History pobiera brakujące dane godzinowe i nadpisuje uszkodzone statystyki wraz z kosztami.
+            </p>
+          </article>
+          <article class="card">
+            <div class="card-icon">⚖️</div>
+            <h3 data-i18n="f6Title">Bilans Prosumencki</h3>
+            <p data-i18n="f6Desc">
+              Śledzenie bilansu net-billing w kWh z konfigurowalnym współczynnikiem (domyślnie 0.8) i odczytem bazowym.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Setup Guide -->
+    <section id="setup">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="setupTitle">Instalacja i konfiguracja</h2>
+          <p data-i18n="setupSub">
+            Od instalacji w HACS po poprawnie skonfigurowany Panel Energia z kosztami w PLN.
+          </p>
+        </div>
+
+        <div class="steps">
+          <div class="step">
+            <div class="step-num">1</div>
+            <div>
+              <h3 data-i18n="step1Title">1. Instalacja przez HACS</h3>
+              <p data-i18n-html="step1Body">
+                Otwórz HACS → Integracje, wyszukaj <strong>Energa My Meter</strong> (lub kliknij przycisk „Dodaj w HACS” powyżej), zainstaluj i zrestartuj Home Assistanta.
+              </p>
+            </div>
+          </div>
+          <div class="step">
+            <div class="step-num">2</div>
+            <div>
+              <h3 data-i18n="step2Title">2. Dodanie integracji i cennika</h3>
+              <p data-i18n-html="step2Body">
+                Przejdź do <strong>Ustawienia → Urządzenia i usługi → Dodaj integrację</strong>, wyszukaj <strong>Energa My Meter</strong> i zaloguj się danymi z aplikacji Mój Licznik. Następnie w menu <strong>Konfiguruj → Set Energy Prices</strong> ustaw stawki PLN/kWh.
+              </p>
+            </div>
+          </div>
+          <div class="step">
+            <div class="step-num">3</div>
+            <div>
+              <h3 data-i18n="step3Title">3. Konfiguracja Panelu Energia</h3>
+              <p data-i18n-html="step3Body">
+                W <strong>Ustawienia → Dashboardy → Energia → Sieć elektryczna</strong> wybierz wyłącznie sensory z przedrostkiem <code>Panel Energia</code> (nie używaj sensorów dziennych ani stanu licznika).
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div style="margin-top: 1.75rem;" data-tab-group="tariff">
+          <div class="tabs">
+            <button class="tab-btn active" type="button" data-target="tariff-g11" data-i18n="tabG11">
+              Taryfa G11 (1-strefowa)
+            </button>
+            <button class="tab-btn" type="button" data-target="tariff-g12" data-i18n="tabG12">
+              Taryfy G12 / G12w / G12r (2-strefowe)
+            </button>
+          </div>
+
+          <div id="tariff-g11" class="tab-panel active card">
+            <ul style="margin: 0; padding-left: 1.25rem; display: grid; gap: 0.65rem;">
+              <li data-i18n-html="g11Import"></li>
+              <li data-i18n-html="g11Export"></li>
+              <li data-i18n-html="g11Power"></li>
+            </ul>
+          </div>
+
+          <div id="tariff-g12" class="tab-panel card">
+            <ul style="margin: 0; padding-left: 1.25rem; display: grid; gap: 0.65rem;">
+              <li data-i18n-html="g12Import"></li>
+              <li data-i18n-html="g12Export"></li>
+              <li data-i18n-html="g12Power"></li>
+            </ul>
+            <div class="shots">
+              <figure class="shot-card" style="margin: 0;">
+                <img src="assets/g12_conf_1.png" alt="G12 Energy Dashboard configuration part 1" loading="lazy" />
+                <figcaption data-i18n="shot1Cap">Konfiguracja poboru i produkcji dla taryfy G12/G12w — część 1</figcaption>
+              </figure>
+              <figure class="shot-card" style="margin: 0;">
+                <img src="assets/g12_conf_2.png" alt="G12 Energy Dashboard configuration part 2" loading="lazy" />
+                <figcaption data-i18n="shot2Cap">Konfiguracja rekompensaty za eksport — część 2</figcaption>
+              </figure>
+            </div>
+          </div>
+        </div>
+
+        <div class="callout callout-warn" data-i18n-html="setupWarn"></div>
+      </div>
+    </section>
+
+    <!-- Sensors -->
+    <section id="sensors">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="sensorsTitle">Przegląd sensorów i domyślnych stawek</h2>
+          <p data-i18n="sensorsSub">
+            Integracja automatycznie dopasowuje tworzone encje do Twojej taryfy i typu licznika (odbiorca / prosument).
+          </p>
+        </div>
+
+        <div data-tab-group="sensors">
+          <div class="tabs">
+            <button class="tab-btn active" type="button" data-target="s-energy" data-i18n="sTabEnergy">Panel Energia</button>
+            <button class="tab-btn" type="button" data-target="s-daily" data-i18n="sTabDaily">Dzienne i Stan licznika</button>
+            <button class="tab-btn" type="button" data-target="s-prices" data-i18n="sTabPrices">Ceny i Prosument</button>
+            <button class="tab-btn" type="button" data-target="s-meta" data-i18n="sTabMeta">Metadane</button>
+          </div>
+
+          <div id="s-energy" class="tab-panel active table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th data-i18n="thSensor">Nazwa encji</th>
+                  <th data-i18n="thDesc">Opis</th>
+                  <th data-i18n="thUsage">Zastosowanie</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><code>Panel Energia Zużycie</code></td><td>Cumulative consumption (G11)</td><td>Grid Consumption</td></tr>
+                <tr><td><code>Panel Energia Produkcja</code></td><td>Cumulative production (G11)</td><td>Return to Grid</td></tr>
+                <tr><td><code>Panel Energia Produkcja Rekompensata</code></td><td>Export compensation in PLN (G11)</td><td>Total Compensation</td></tr>
+                <tr><td><code>Panel Energia Strefa 1 / 2</code></td><td>Peak / off-peak consumption (G12/G12w)</td><td>Zone 1 / 2 Import</td></tr>
+                <tr><td><code>Panel Energia Produkcja Strefa 1 / 2</code></td><td>Peak / off-peak production (G12/G12w)</td><td>Zone 1 / 2 Export</td></tr>
+                <tr><td><code>Panel Energia Produkcja Strefa 1 / 2 Rekompensata</code></td><td>Peak / off-peak compensation in PLN</td><td>Zone 1 / 2 Compensation</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div id="s-daily" class="tab-panel table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th data-i18n="thSensor">Nazwa encji</th>
+                  <th data-i18n="thDesc">Opis</th>
+                  <th data-i18n="thUsage">Zastosowanie</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><code>Zużycie Dziś</code></td><td>Today's consumption (kWh)</td><td>Dashboards &amp; automations</td></tr>
+                <tr><td><code>Produkcja Dziś</code></td><td>Today's production (kWh)</td><td>Dashboards &amp; automations</td></tr>
+                <tr><td><code>Stan Licznika Import</code></td><td>Total meter import reading (kWh)</td><td>Live state / Jinja2</td></tr>
+                <tr><td><code>Stan Licznika Export</code></td><td>Total meter export reading (kWh)</td><td>Live state / Jinja2</td></tr>
+                <tr><td><code>Stan Licznika Import Strefa 1 / 2</code></td><td>G12/G12w zone import readings</td><td>Zone automations</td></tr>
+                <tr><td><code>Stan Licznika Export Strefa 1 / 2</code></td><td>G12/G12w zone export readings</td><td>Prosumer zone automations</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div id="s-prices" class="tab-panel table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th data-i18n="thSensor">Nazwa encji</th>
+                  <th data-i18n="thDesc">Opis</th>
+                  <th data-i18n="thUsage">Domyślnie / Uwagi</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><code>Cena Poboru</code></td><td>G11 import rate (PLN/kWh)</td><td><code>1.188</code> PLN/kWh</td></tr>
+                <tr><td><code>Cena Poboru Strefa 1</code></td><td>G12/G12w peak import rate</td><td><code>1.2453</code> PLN/kWh</td></tr>
+                <tr><td><code>Cena Poboru Strefa 2</code></td><td>G12/G12w off-peak import rate</td><td><code>0.5955</code> PLN/kWh</td></tr>
+                <tr><td><code>Cena Oddania</code></td><td>Export compensation rate</td><td><code>0.95</code> PLN/kWh (Prosumer)</td></tr>
+                <tr><td><code>Współczynnik Prosumencki</code></td><td>Net billing coefficient</td><td><code>0.8</code> (80%)</td></tr>
+                <tr><td><code>Bilans Prosumencki</code></td><td>Net billing balance (export × coeff − import)</td><td>kWh + baseline support</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div id="s-meta" class="tab-panel table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th data-i18n="thSensor">Nazwa encji</th>
+                  <th data-i18n="thDesc">Opis</th>
+                  <th data-i18n="thUsage">Uwagi</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><code>Adres</code></td><td>Installation address</td><td>Diagnostic / Info</td></tr>
+                <tr><td><code>Taryfa</code></td><td>Detected tariff (G11, G12, G12w)</td><td>Diagnostic / Info</td></tr>
+                <tr><td><code>PPE</code></td><td>PPE identification number</td><td>Diagnostic / Info</td></tr>
+                <tr><td><code>Numer Licznika</code></td><td>Meter serial number</td><td>Diagnostic / Info</td></tr>
+                <tr><td><code>Data Aktywacji</code></td><td>Mój Licznik app activation date</td><td>Prosumer accounts only</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section id="faq">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="faqTitle">Naprawa historii i częste pytania (FAQ)</h2>
+          <p data-i18n="faqSub">Wszystko, co warto wiedzieć przy pierwszym uruchomieniu oraz po zmianie taryfy.</p>
+        </div>
+        <div class="faq-list">
+          <details class="faq" open>
+            <summary data-i18n="q1">Dlaczego sensory „Panel Energia” mają stan unknown?</summary>
+            <div class="faq-body" data-i18n-html="a1"></div>
+          </details>
+          <details class="faq">
+            <summary data-i18n="q2">Jak uzupełnić brakujące dane lub naprawić skoki na wykresach?</summary>
+            <div class="faq-body" data-i18n-html="a2"></div>
+          </details>
+          <details class="faq">
+            <summary data-i18n="q3">Dlaczego koszty nie pojawiają się w Panelu Energia?</summary>
+            <div class="faq-body" data-i18n-html="a3"></div>
+          </details>
+          <details class="faq">
+            <summary data-i18n="q4">Czy obsługiwana jest taryfa trójstrefowa G13?</summary>
+            <div class="faq-body" data-i18n-html="a4"></div>
+          </details>
+          <details class="faq">
+            <summary data-i18n="q5">Co oznacza sensor „Data Aktywacji”?</summary>
+            <div class="faq-body" data-i18n-html="a5"></div>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- Standard vs Pro -->
+    <section id="compare">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="compareTitle">Którą edycję wybrać?</h2>
+          <p data-i18n="compareSub">
+            Standard (ergo5) stawia na lekkość i oficjalną dystrybucję w HACS Default. Dla zaawansowanych prosumentów istnieje też fork Pro.
+          </p>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th data-i18n="thFeature">Funkcja</th>
+                <th data-i18n="thStd">Standard (ergo5)</th>
+                <th data-i18n="thPro">Pro (lkusinski)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td data-i18n="c1">Dystrybucja HACS</td>
+                <td data-i18n="c1s">Oficjalne repozytorium Default</td>
+                <td data-i18n="c1p">Custom Repository</td>
+              </tr>
+              <tr>
+                <td data-i18n="c2">Architektura</td>
+                <td data-i18n="c2s">Wyłącznie natywne Storage API HA</td>
+                <td data-i18n="c2p">Własne SQLite + recorder</td>
+              </tr>
+              <tr>
+                <td data-i18n="c3">Panel Energia (A+ / A-) i taryfy G11/G12/G12w</td>
+                <td>✅</td>
+                <td>✅</td>
+              </tr>
+              <tr>
+                <td data-i18n="c4">Śledzenie kosztów (PLN)</td>
+                <td data-i18n="c4s">Stałe stawki strefowe</td>
+                <td data-i18n="c4p">Pełna symulacja rachunku</td>
+              </tr>
+              <tr>
+                <td data-i18n="c5">Wirtualny magazyn (FIFO 12 mies.)</td>
+                <td>❌</td>
+                <td>✅</td>
+              </tr>
+              <tr>
+                <td data-i18n="c6">Ceny dynamiczne (PSE RCEm)</td>
+                <td>❌</td>
+                <td>✅</td>
+              </tr>
+              <tr>
+                <td data-i18n="c7">Automatyczny dashboard Lovelace</td>
+                <td>❌</td>
+                <td>✅</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div data-i18n="footerDisclaimer">
+        Integracja społecznościowa — nie jest oficjalnym produktem Energa Operator. Licencja MIT.
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/ergo5/hass-energa-my-meter-api" target="_blank" rel="noopener noreferrer" data-i18n="footerRepo">Repozytorium GitHub</a>
+        <a href="https://github.com/ergo5/hass-energa-my-meter-api/releases" target="_blank" rel="noopener noreferrer" data-i18n="footerReleases">Wydania (Releases)</a>
+        <a href="https://github.com/ergo5/hass-energa-my-meter-api/issues" target="_blank" rel="noopener noreferrer" data-i18n="footerIssues">Zgłoś błąd</a>
+        <a href="https://github.com/ergo5/hass-energa-my-meter-api/blob/main/docs/ENERGA_API_REFERENCE.md" target="_blank" rel="noopener noreferrer" data-i18n="footerApi">Dokumentacja API</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
