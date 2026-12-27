@@ -1,18 +1,18 @@
 (() => {
   const translations = {
     pl: {
-      pageTitle: "Energa My Meter API — Integracja Home Assistant (HACS)",
+      pageTitle: "Energa My Meter API — Integracja Home Assistant (HA Marketplace / HACS)",
       navFeatures: "Funkcje",
       navSetup: "Konfiguracja",
       navSensors: "Sensory",
       navFaq: "FAQ",
       navCompare: "Dlaczego ta wersja",
-      badgeHacs: "HACS Default",
+      badgeHacs: "HA Marketplace / HACS Default",
       badgeApi: "Natywne REST API",
       badgeRegion: "Energa Operator (PL)",
       heroTitle: "Energa Mój Licznik w Home Assistant — stabilnie i bez scrapingu",
       heroLead:
-        "Oficjalna w HACS integracja dla klientów Energa Operator. Łączy się bezpośrednio z natywnym REST API Mój Licznik, automatycznie liczy koszty w PLN i naprawia luki w historii Panelu Energia.",
+        "Oficjalna w HA Marketplace / HACS integracja dla klientów Energa Operator. Łączy się bezpośrednio z natywnym REST API Mój Licznik, automatycznie liczy koszty w PLN i naprawia luki w historii Panelu Energia.",
       ctaHacs: "Dodaj w HACS (My Home Assistant)",
       ctaGuide: "Instrukcja konfiguracji",
       ctaGithub: "GitHub",
@@ -47,10 +47,10 @@
 
       setupTitle: "Instalacja i konfiguracja",
       setupSub:
-        "Od instalacji w HACS po poprawnie skonfigurowany Panel Energia z kosztami w PLN.",
-      step1Title: "1. Instalacja przez HACS",
+        "Od instalacji w HA Marketplace / HACS po poprawnie skonfigurowany Panel Energia z kosztami w PLN.",
+      step1Title: "1. Instalacja przez HA Marketplace / HACS",
       step1Body:
-        "Otwórz HACS → Integracje, wyszukaj <strong>Energa My Meter</strong> (lub kliknij przycisk „Dodaj w HACS” powyżej), zainstaluj i zrestartuj Home Assistanta.",
+        "Na HA 2026.11+ otwórz <strong>Ustawienia → Marketplace</strong> (na starszym HA: <strong>HACS → Integracje</strong>), wyszukaj <strong>Energa My Meter</strong> (lub kliknij przycisk powyżej) i zainstaluj. Na HA 2026.11+ pierwsza instalacja nie wymaga restartu.",
       step2Title: "2. Dodanie integracji i cennika",
       step2Body:
         "Przejdź do <strong>Ustawienia → Urządzenia i usługi → Dodaj integrację</strong>, wyszukaj <strong>Energa My Meter</strong> i zaloguj się danymi z aplikacji Mój Licznik. Następnie w menu <strong>Konfiguruj → Set Energy Prices</strong> ustaw stawki PLN/kWh.",
@@ -123,18 +123,18 @@
       footerApi: "Dokumentacja API"
     },
     en: {
-      pageTitle: "Energa My Meter API — Home Assistant Integration (HACS)",
+      pageTitle: "Energa My Meter API — Home Assistant Integration (HA Marketplace / HACS)",
       navFeatures: "Features",
       navSetup: "Setup",
       navSensors: "Sensors",
       navFaq: "FAQ",
       navCompare: "Why This Version",
-      badgeHacs: "HACS Default",
+      badgeHacs: "HA Marketplace / HACS Default",
       badgeApi: "Native REST API",
       badgeRegion: "Energa Operator (PL)",
       heroTitle: "Energa Mój Licznik in Home Assistant — reliable & scraping-free",
       heroLead:
-        "Official HACS integration for Energa Operator customers in northern Poland. Connects directly to the native REST API, calculates costs in PLN, and auto-repairs Energy Dashboard statistics.",
+        "Official HA Marketplace / HACS integration for Energa Operator customers in northern Poland. Connects directly to the native REST API, calculates costs in PLN, and auto-repairs Energy Dashboard statistics.",
       ctaHacs: "Add to HACS (My Home Assistant)",
       ctaGuide: "Setup Guide",
       ctaGithub: "GitHub",
@@ -169,10 +169,10 @@
 
       setupTitle: "Installation & Setup",
       setupSub:
-        "From HACS installation to a properly configured Energy Dashboard with PLN cost tracking.",
-      step1Title: "1. Install via HACS",
+        "From HA Marketplace / HACS installation to a properly configured Energy Dashboard with PLN cost tracking.",
+      step1Title: "1. Install via HA Marketplace / HACS",
       step1Body:
-        "Open HACS → Integrations, search for <strong>Energa My Meter</strong> (or click the “Add to HACS” button above), install it, and restart Home Assistant.",
+        "On HA 2026.11+ open <strong>Settings → Marketplace</strong> (on older HA: <strong>HACS → Integrations</strong>), search for <strong>Energa My Meter</strong> (or click the button above), and install. On HA 2026.11+ the first install does not require a restart.",
       step2Title: "2. Add integration & set prices",
       step2Body:
         "Go to <strong>Settings → Devices & Services → Add Integration</strong>, search for <strong>Energa My Meter</strong>, and sign in with your Mój Licznik credentials. Then open <strong>Configure → Set Energy Prices</strong>.",
