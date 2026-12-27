@@ -6,7 +6,7 @@
 
 
 [![GitHub Release](https://img.shields.io/github/v/release/ergo5/hass-energa-my-meter-api)](https://github.com/ergo5/hass-energa-my-meter-api/releases)
-[![HACS](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://github.com/hacs/integration)
+[![HA Marketplace / HACS](https://img.shields.io/badge/HA_Marketplace_%2F_HACS-Default-41BDF5.svg)](https://github.com/hacs/default)
 [![Website](https://img.shields.io/badge/docs-GitHub_Pages-0ea5e9.svg)](https://ergo5.github.io/hass-energa-my-meter-api/)
 ![API](https://img.shields.io/badge/data_source-Native_API-blue)
 
@@ -37,10 +37,10 @@ A robust integration for **Energa Operator** in Home Assistant that communicates
 
 ## 📦 Installation
 
-### HACS (Recommended)
-1.  Open **HACS** → **Integrations**.
+### Home Assistant Marketplace / HACS (Recommended)
+1.  Open **Settings** → **Marketplace** *(on HA older than 2026.11: **HACS** → **Integrations**)*.
 2.  Search for **Energa My Meter**.
-3.  Click **Install** and restart Home Assistant.
+3.  Click **Install**. On HA 2026.11+ the first install does not require a restart.
 
 <details>
 <summary>Manual Installation</summary>
