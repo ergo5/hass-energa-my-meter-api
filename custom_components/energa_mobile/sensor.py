@@ -67,27 +67,38 @@ async def async_setup_entry(
     # Create coordinator
     coordinator = EnergaCoordinator(hass, api, entry)
 
-    # Initial data fetch
+    # Initial data fetch: meter readings only so HA startup is not blocked
+    # by multi-day hourly statistics backfill (issue #43).
+    coordinator._fetch_hourly_stats = False
     try:
         await coordinator.async_config_entry_first_refresh()
         _LOGGER.debug("Energa: Initial refresh successful")
     except Exception as err:
         _LOGGER.warning("Energa: Initial fetch failed, will retry: %s", err)
+    finally:
+        coordinator._fetch_hourly_stats = True
 
-    # CRITICAL: Fetch meters directly from API to create sensors
-    # Don't rely on coordinator.data which may be empty at startup
-    try:
-        meters_list = await api.async_get_data(force_refresh=False)
+    # Reuse coordinator data from first refresh to avoid redundant API calls;
+    # fall back to direct fetch only if coordinator data is empty.
+    if isinstance(coordinator.data, list) and coordinator.data:
+        meters_to_process = coordinator.data
         _LOGGER.info(
-            "Energa: Fetched %d meters from API for sensor setup",
-            len(meters_list) if meters_list else 0,
+            "Energa: Using %d active meters from initial refresh for sensor setup",
+            len(meters_to_process),
         )
-    except Exception as err:
-        _LOGGER.error("Energa: Failed to fetch meters for setup: %s", err)
-        meters_list = []
+    else:
+        try:
+            meters_list = await api.async_get_data(force_refresh=False)
+            _LOGGER.info(
+                "Energa: Fetched %d meters from API for sensor setup",
+                len(meters_list) if meters_list else 0,
+            )
+        except Exception as err:
+            _LOGGER.error("Energa: Failed to fetch meters for setup: %s", err)
+            meters_list = []
 
-    # Filter active meters (prefers total_plus > 0, falls back on new contracts)
-    meters_to_process = filter_active_meters(meters_list, logger=_LOGGER)
+        # Filter active meters (prefers total_plus > 0, falls back on new contracts)
+        meters_to_process = filter_active_meters(meters_list, logger=_LOGGER)
 
     _LOGGER.info(
         "Energa: Creating sensors for %d active meters", len(meters_to_process)
@@ -445,6 +456,26 @@ async def async_setup_entry(
     )
     async_add_entities(sensors, update_before_add=True)
 
+    # Fetch hourly statistics in the background so HA startup finishes quickly (#43)
+    if meters_to_process:
+
+        async def _async_initial_hourly_refresh() -> None:
+            """Backfill hourly statistics after startup without blocking HA."""
+            try:
+                await coordinator.async_refresh()
+                _LOGGER.debug("Energa: Initial background hourly stats refresh done")
+            except Exception as err:
+                _LOGGER.warning(
+                    "Energa: Background hourly stats refresh failed, will retry: %s",
+                    err,
+                )
+
+        entry.async_create_background_task(
+            hass,
+            _async_initial_hourly_refresh(),
+            name=f"{DOMAIN}_{entry.entry_id}_initial_hourly_stats",
+        )
+
     # === CLEANUP STALE DEVICES ===
     # Remove devices for meters no longer returned by the API
     # (e.g., after user switches Energa account)
@@ -482,6 +513,7 @@ class EnergaCoordinator(DataUpdateCoordinator):
         self._hourly_stats: dict = {}  # {meter_id: {"import_1": [...], "import_2": [...], ...}}
         self._pre_fetched_stats: dict = {}  # {entity_id: {"sum": x, "start": dt}}
         self._meter_totals: dict = {}  # {meter_id: {"import_1": x, "import_2": y, ...}}
+        self._fetch_hourly_stats: bool = True
 
     async def _async_update_data(self):
         """Fetch data from API using smart fetch pattern."""
@@ -508,6 +540,13 @@ class EnergaCoordinator(DataUpdateCoordinator):
                     totals["export_1"] = float(meter.get("total_minus_1", 0) or 0)
                     totals["export_2"] = float(meter.get("total_minus_2", 0) or 0)
                 self._meter_totals[meter_id] = totals
+
+                if not self._fetch_hourly_stats:
+                    _LOGGER.debug(
+                        "Skipping hourly statistics fetch for %s (deferred to background)",
+                        meter_id,
+                    )
+                    continue
 
                 # Pre-fetch last statistics for this meter (async-safe)
                 await self._fetch_last_stats_for_meter(meter_id, has_zones)

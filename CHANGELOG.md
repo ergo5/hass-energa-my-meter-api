@@ -1,5 +1,14 @@
 # Changelog
 
+## v4.16.3 (2026-12-27)
+
+### 🐛 Bug Fixes
+- **#43 — Non-blocking Home Assistant startup:** Initial `async_config_entry_first_refresh()` now fetches only current meter readings (`_fetch_hourly_stats = False`) instead of running the full multi-day hourly statistics backfill synchronously during startup (which could block HA boot for several minutes on G12w meters). Hourly statistics backfill now runs in the background via `entry.async_create_background_task()`.
+- **Eliminated redundant API fetch on setup:** `sensor.async_setup_entry()` now reuses `coordinator.data` from the initial refresh (when available) instead of calling `api.async_get_data(force_refresh=False)` a second time.
+
+### 🧪 Tests
+- Added 3 regression tests in `tests/test_issue_43_startup.py` covering startup deferral, background refresh execution, and normal coordinator updates (130 total passing).
+
 ## v4.16.2 (2026-12-19)
 
 ### 🐛 Bug Fixes
