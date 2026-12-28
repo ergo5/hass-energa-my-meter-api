@@ -64,10 +64,11 @@ The integration **automatically calculates energy costs** and displays them in t
 
 **How it works:**
 - When you configure energy prices (see below), the integration creates:
-  - **Price sensors** (`Cena Poboru Strefa 1/2`) — diagnostic entities showing the current PLN/kWh rate, used for import cost tracking in the Energy Dashboard
+  - **Cost statistics** (`Panel Energia Zużycie Koszt` / `Panel Energia Strefa 1/2 Koszt`) — pre-calculated cumulative import cost in PLN
   - **Compensation statistics** (`Rekompensata`) — pre-calculated cumulative export compensation in PLN
-- In the Energy Dashboard, import costs are tracked via **"Use entity with current price"** pointing to the price sensor
-- Export compensation is tracked via **"Use entity tracking total compensation"** pointing to the Rekompensata entity
+  - **Price sensors** (`Cena Poboru Strefa 1/2`) — diagnostic entities showing the current PLN/kWh rate
+- In the Energy Dashboard, import costs **must** be tracked via **"Use entity tracking total cost"** (`stat_cost`) pointing to the `Koszt` entity *(do NOT use "Use entity with current price" with `Panel Energia`, because externally imported statistics have state `unknown` and HA will record `0.00 PLN`)*
+- Export compensation is tracked via **"Use entity tracking total compensation"** (`stat_compensation`) pointing to the `Rekompensata` entity
 
 > [!NOTE]
 > **Two-zone tariffs** (G12, G12w, G12r) are fully supported with separate zone pricing. Three-zone tariffs (G13) are not currently supported.
@@ -126,6 +127,7 @@ The integration creates multiple sensors organized by function:
 | Sensor Name | Description | Purpose |
 |-------------|-------------|---------|
 | `Panel Energia Zużycie` | Cumulative consumption | Grid Consumption in Dashboard |
+| `Panel Energia Zużycie Koszt` | Cumulative consumption cost (PLN) | Select as total cost entity in Dashboard |
 | `Panel Energia Produkcja` | Cumulative production | Return to Grid in Dashboard |
 | `Panel Energia Produkcja Rekompensata` | Production compensation (PLN) | Select as export compensation entity in Dashboard |
 
@@ -134,7 +136,9 @@ The integration creates multiple sensors organized by function:
 | Sensor Name | Description | Purpose |
 |-------------|-------------|---------|
 | `Panel Energia Strefa 1` | Peak zone consumption | Zone 1 import in Dashboard |
+| `Panel Energia Strefa 1 Koszt` | Peak zone consumption cost (PLN) | Zone 1 total cost entity in Dashboard |
 | `Panel Energia Strefa 2` | Off-peak zone consumption | Zone 2 import in Dashboard |
+| `Panel Energia Strefa 2 Koszt` | Off-peak zone consumption cost (PLN) | Zone 2 total cost entity in Dashboard |
 | `Panel Energia Produkcja Strefa 1` | Peak zone production | Zone 1 export in Dashboard |
 | `Panel Energia Produkcja Strefa 2` | Off-peak zone production | Zone 2 export in Dashboard |
 | `Panel Energia Produkcja Strefa 1 Rekompensata` | Peak zone compensation (PLN) | Zone 1 export compensation entity |
@@ -184,8 +188,8 @@ These sensors show the **currently configured prices** — visible under the "Di
 
 \* Only created for accounts with export metering (prosumer/producer-consumer)
 
-> [!TIP]
-> You can use `Cena Poboru` (G11) or `Cena Poboru Strefa 1/2` (G12/G12w) as **"Use entity with current price"** in the Energy Dashboard configuration — this lets you update the price without re-configuring the dashboard.
+> [!NOTE]
+> These sensors are diagnostic reference entities showing your configured rates. For Energy Dashboard **import cost tracking**, use **"Use entity tracking total cost"** pointing to `Panel Energia Zużycie Koszt` / `Panel Energia Strefa 1/2 Koszt` (NOT "Use entity with current price", which stays at `0.00 PLN` for externally imported statistics).
 
 ### Prosumer Sensors (auto-created for prosumer accounts)
 | Sensor Name | Description |
@@ -210,11 +214,11 @@ Click **"Add consumption"** (Dodaj zużycie) for each zone:
 **Multi-Zone (G12/G12w):** Add `Panel Energia Strefa 1` and `Panel Energia Strefa 2` separately
 
 For each consumption entry, configure **cost tracking** (Śledzenie kosztów):
-1. Select **"Use entity with current price"** (Użyj encji z bieżącą ceną)
-2. In the **"Entity with current price"** field, choose the matching **Cena Poboru** sensor:
-   - G11: `Cena Poboru`
-   - G12/G12w zone 1: `Cena Poboru Strefa 1`
-   - G12/G12w zone 2: `Cena Poboru Strefa 2`
+1. Select **"Use entity tracking total cost"** (Użyj encji śledzącej całkowity koszt)
+2. In the **"Entity with total cost"** field, choose the matching **Koszt** sensor:
+   - G11: `Panel Energia Zużycie Koszt`
+   - G12/G12w zone 1: `Panel Energia Strefa 1 Koszt`
+   - G12/G12w zone 2: `Panel Energia Strefa 2 Koszt`
 
 ### Step 2: Add Return to Grid
 
@@ -249,7 +253,7 @@ Click **Save** (Zapisz).
 > **Do NOT use** `Zużycie Dziś`, `Produkcja Dziś`, or `Stan Licznika` sensors for the Energy Dashboard — only **Panel Energia** sensors produce correct cumulative statistics.
 
 > [!NOTE]
-> **Why different cost methods for import vs export?** Import costs use a **price entity** (PLN/kWh) — HA multiplies it by hourly consumption automatically. Export compensation uses a **total compensation entity** (PLN) — the integration pre-calculates the cumulative amount based on the configured export rate and prosumer coefficient.
+> **Why total cost entities instead of current price?** `Panel Energia` sensors import hourly data via `async_import_statistics` and intentionally keep live state `unknown`. Home Assistant's *"Use entity with current price"* only triggers on live state changes and will stay at `0.00 PLN` for imported statistics. Both import (`Koszt`) and export (`Rekompensata`) therefore use pre-calculated cumulative PLN statistics.
 
 ---
 
@@ -317,10 +321,9 @@ If you see repeated **errors** (not warnings) related to Energa, try removing an
 ### Cost Not Showing in Energy Dashboard?
 
 1. **Verify prices are configured:** Settings → Energa My Meter → Configure → Set Energy Prices
-2. **Check price sensors work:** Verify that `Cena Poboru Strefa 1/2` shows a numeric value (not "unavailable") in the entity list
-3. **Verify Dashboard config:** Import must use **"Use entity with current price"** + `Cena Poboru`. Export must use **"Use entity tracking total compensation"** + `Rekompensata`
-4. **Check statistics exist:** Look for **Rekompensata** statistics in Developer Tools → Statistics
-5. **After changing prices:** Use **"Download History"** to recalculate cost statistics with the new rates
+2. **Verify Dashboard config:** Import **must** use **"Use entity tracking total cost"** + `Panel Energia ... Koszt` (NOT *"Use entity with current price"* + `Cena Poboru`, which stays at `0.00 PLN`). Export must use **"Use entity tracking total compensation"** + `Rekompensata`
+3. **Check statistics exist:** Look for **Koszt** and **Rekompensata** statistics in Developer Tools → Statistics
+4. **After changing prices:** Use **"Download History"** to recalculate cost statistics with the new rates
 
 ### Data Not Appearing in Energy Dashboard?
 

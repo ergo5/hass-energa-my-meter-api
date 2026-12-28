@@ -61,13 +61,13 @@
       tabG11: "Taryfa G11 (1-strefowa)",
       tabG12: "Taryfy G12 / G12w / G12r (2-strefowe)",
       g11Import:
-        "<strong>Pobór z sieci:</strong> dodaj <code>Panel Energia Zużycie</code> → śledzenie kosztów: <em>Użyj encji z bieżącą ceną</em> → wybierz <code>Cena Poboru</code>.",
+        "<strong>Pobór z sieci:</strong> dodaj <code>Panel Energia Zużycie</code> → śledzenie kosztów: <em>Użyj encji śledzącej całkowity koszt</em> → wybierz <code>Panel Energia Zużycie Koszt</code>.",
       g11Export:
         "<strong>Oddanie do sieci (prosument):</strong> dodaj <code>Panel Energia Produkcja</code> → rekompensata: <em>Użyj encji śledzącej całkowitą wartość rekompensaty</em> → wybierz <code>Panel Energia Produkcja Rekompensata</code>.",
       g11Power:
         "<strong>Pomiar mocy:</strong> wybierz <em>Brak sensora mocy</em> (integracja dostarcza dane godzinowe energii).",
       g12Import:
-        "<strong>Pobór z sieci:</strong> dodaj osobno <code>Panel Energia Strefa 1</code> (cena: <code>Cena Poboru Strefa 1</code>) oraz <code>Panel Energia Strefa 2</code> (cena: <code>Cena Poboru Strefa 2</code>).",
+        "<strong>Pobór z sieci:</strong> dodaj osobno <code>Panel Energia Strefa 1</code> (całkowity koszt: <code>Panel Energia Strefa 1 Koszt</code>) oraz <code>Panel Energia Strefa 2</code> (całkowity koszt: <code>Panel Energia Strefa 2 Koszt</code>).",
       g12Export:
         "<strong>Oddanie do sieci (prosument):</strong> dodaj osobno <code>Panel Energia Produkcja Strefa 1</code> (rekompensata: <code>Panel Energia Produkcja Strefa 1 Rekompensata</code>) oraz <code>Panel Energia Produkcja Strefa 2</code> (rekompensata: <code>Panel Energia Produkcja Strefa 2 Rekompensata</code>).",
       g12Power:
@@ -95,7 +95,7 @@
       q2: "Jak uzupełnić brakujące dane lub naprawić skoki na wykresach?",
       a2: "Wejdź w <strong>Ustawienia → Urządzenia i usługi → Energa My Meter → Konfiguruj → Download History</strong> i wskaż datę początkową. Integracja pobierze czyste dane godzinowe z API i przeliczy statystyki wraz z kosztami. W razie większych zmian możesz najpierw użyć <strong>Clear Energy Panel Statistics</strong>.",
       q3: "Dlaczego koszty nie pojawiają się w Panelu Energia?",
-      a3: "Upewnij się, że ustawiłeś ceny w <strong>Konfiguruj → Set Energy Prices</strong>, a sensory <code>Cena Poboru</code> pokazują wartość liczbową. Pamiętaj: import korzysta z encji bieżącej ceny (PLN/kWh), a eksport z encji całkowitej rekompensaty (<code>Rekompensata</code> w PLN). Po zmianie stawek uruchom <strong>Download History</strong>, aby przeliczyć historię.",
+      a3: "Najczęstsza przyczyna to wybór opcji <em>Użyj encji z bieżącą ceną</em> (z <code>Cena Poboru</code>), która dla importowanych statystyk (stan <code>unknown</code>) zawsze daje <code>0,00 zł</code>. Dla poboru wybierz <strong>Użyj encji śledzącej całkowity koszt</strong> i wskaż <code>Panel Energia Zużycie Koszt</code> (G11) lub <code>Panel Energia Strefa 1 / 2 Koszt</code> (G12/G12w). Dla eksportu wybierz <em>Użyj encji śledzącej całkowitą wartość rekompensaty</em> (<code>Rekompensata</code>). Po zmianie stawek uruchom <strong>Download History</strong>.",
       q4: "Czy obsługiwana jest taryfa trójstrefowa G13?",
       a4: "Obecnie w pełni wspierane są taryfy <strong>G11</strong> oraz dwustrefowe <strong>G12, G12w, G12r</strong>. Taryfa G13 nie jest obecnie obsługiwana.",
       q5: "Co oznacza sensor „Data Aktywacji”?",
@@ -183,13 +183,13 @@
       tabG11: "G11 Tariff (Single-Zone)",
       tabG12: "G12 / G12w / G12r (Two-Zone)",
       g11Import:
-        "<strong>Grid consumption:</strong> add <code>Panel Energia Zużycie</code> → cost tracking: <em>Use entity with current price</em> → select <code>Cena Poboru</code>.",
+        "<strong>Grid consumption:</strong> add <code>Panel Energia Zużycie</code> → cost tracking: <em>Use entity tracking total cost</em> → select <code>Panel Energia Zużycie Koszt</code>.",
       g11Export:
         "<strong>Return to grid (prosumer):</strong> add <code>Panel Energia Produkcja</code> → compensation: <em>Use entity tracking total compensation</em> → select <code>Panel Energia Produkcja Rekompensata</code>.",
       g11Power:
         "<strong>Power measurement:</strong> select <em>No power sensor</em> (this integration provides hourly energy data only).",
       g12Import:
-        "<strong>Grid consumption:</strong> add <code>Panel Energia Strefa 1</code> (price: <code>Cena Poboru Strefa 1</code>) and <code>Panel Energia Strefa 2</code> (price: <code>Cena Poboru Strefa 2</code>) separately.",
+        "<strong>Grid consumption:</strong> add <code>Panel Energia Strefa 1</code> (total cost: <code>Panel Energia Strefa 1 Koszt</code>) and <code>Panel Energia Strefa 2</code> (total cost: <code>Panel Energia Strefa 2 Koszt</code>) separately.",
       g12Export:
         "<strong>Return to grid (prosumer):</strong> add <code>Panel Energia Produkcja Strefa 1</code> (compensation: <code>Panel Energia Produkcja Strefa 1 Rekompensata</code>) and <code>Panel Energia Produkcja Strefa 2</code> (compensation: <code>Panel Energia Produkcja Strefa 2 Rekompensata</code>).",
       g12Power:
@@ -217,7 +217,7 @@
       q2: "How do I fill gaps or fix spikes in the Energy Dashboard?",
       a2: "Open <strong>Settings → Devices & Services → Energa My Meter → Configure → Download History</strong> and pick a start date. The integration fetches fresh hourly data and recalculates clean statistics and costs. For a full reset, run <strong>Clear Energy Panel Statistics</strong> first.",
       q3: "Why are costs not showing in the Energy Dashboard?",
-      a3: "Verify prices are configured under <strong>Configure → Set Energy Prices</strong> and <code>Cena Poboru</code> sensors show numeric values. Import uses a current price entity (PLN/kWh), while export uses a total compensation entity (<code>Rekompensata</code> in PLN). After changing rates, run <strong>Download History</strong>.",
+      a3: "The most common cause is selecting <em>Use entity with current price</em> (with <code>Cena Poboru</code>), which always records <code>0.00 PLN</code> for externally imported statistics (state <code>unknown</code>). For grid consumption, select <strong>Use entity tracking total cost</strong> and pick <code>Panel Energia Zużycie Koszt</code> (G11) or <code>Panel Energia Strefa 1 / 2 Koszt</code> (G12/G12w). For export, use <em>Use entity tracking total compensation</em> (<code>Rekompensata</code>). After changing rates, run <strong>Download History</strong>.",
       q4: "Are three-zone tariffs (G13) supported?",
       a4: "Single-zone (<strong>G11</strong>) and two-zone tariffs (<strong>G12, G12w, G12r</strong>) are fully supported. G13 is not currently supported.",
       q5: "What does the “Data Aktywacji” sensor show?",
