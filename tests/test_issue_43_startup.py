@@ -53,6 +53,9 @@ class _FakeDataUpdateCoordinator:
     async def async_refresh(self):
         self.data = await self._async_update_data()
 
+    async def async_request_refresh(self):
+        self.data = await self._async_update_data()
+
 
 @pytest.fixture
 def sensor_mod():
@@ -183,3 +186,36 @@ class TestNonBlockingStartup:
             api.async_get_hourly_statistics.assert_awaited_once_with(
                 "360074", start_date="2026-12-01"
             )
+
+    def test_g12w_history_hourly_fetches_once_per_obis(self):
+        """Issue #44: G12w fetches mainChart once per OBIS (2 calls, not 6)."""
+        from datetime import datetime
+        from unittest.mock import AsyncMock
+
+        from custom_components.energa_mobile.api import EnergaAPI
+
+        api = EnergaAPI("u", "p", "tok", MagicMock())
+        api._meters_data = [dict(SAMPLE_G12W_METER)]
+        sample_chart = {
+            "response": {
+                "mainChart": [
+                    {"tm": 1798326000000, "zones": [None, 0.981, None]},
+                    {"tm": 1798329600000, "zones": [0.25, None, None]},
+                ]
+            }
+        }
+        api._api_get = AsyncMock(return_value=sample_chart)
+
+        res = asyncio.run(
+            api.async_get_history_hourly(
+                "360074", datetime(2026, 12, 27), include_timestamps=True
+            )
+        )
+
+        # Exactly 2 HTTP calls (1 import OBIS + 1 export OBIS), not 6
+        assert api._api_get.await_count == 2
+        assert res["import"] == [(0.981, 1798326000000), (0.25, 1798329600000)]
+        assert res["import_1"] == [(0.0, 1798326000000), (0.25, 1798329600000)]
+        assert res["import_2"] == [(0.981, 1798326000000), (0.0, 1798329600000)]
+        assert res["export_1"] == [(0.0, 1798326000000), (0.25, 1798329600000)]
+        assert res["export_2"] == [(0.981, 1798326000000), (0.0, 1798329600000)]

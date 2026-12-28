@@ -462,7 +462,7 @@ async def async_setup_entry(
         async def _async_initial_hourly_refresh() -> None:
             """Backfill hourly statistics after startup without blocking HA."""
             try:
-                await coordinator.async_refresh()
+                await coordinator.async_request_refresh()
                 _LOGGER.debug("Energa: Initial background hourly stats refresh done")
             except Exception as err:
                 _LOGGER.warning(

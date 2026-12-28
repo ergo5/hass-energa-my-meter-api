@@ -192,36 +192,35 @@ class EnergaAPI:
         )
 
         result = {"import": [], "export": []}
+        has_zones = meter.get("zone_count", 1) > 1
         if meter.get("obis_plus"):
-            # Total import (sum of all zones)
-            result["import"] = await self._fetch_chart(
-                meter["meter_point_id"], meter["obis_plus"], ts,
-                include_timestamps=include_timestamps,
+            # Fetch once per OBIS and split zones locally (#44: 3x fewer requests on G12w)
+            raw_import = await self._fetch_chart_raw(
+                meter["meter_point_id"], meter["obis_plus"], ts
             )
-            # Per-zone import for G12w
-            if meter.get("zone_count", 1) > 1:
-                result["import_1"] = await self._fetch_chart(
-                    meter["meter_point_id"], meter["obis_plus"], ts,
-                    zone_index=0, include_timestamps=include_timestamps,
+            result["import"] = self._extract_chart_points(
+                raw_import, zone_index=None, include_timestamps=include_timestamps
+            )
+            if has_zones:
+                result["import_1"] = self._extract_chart_points(
+                    raw_import, zone_index=0, include_timestamps=include_timestamps
                 )
-                result["import_2"] = await self._fetch_chart(
-                    meter["meter_point_id"], meter["obis_plus"], ts,
-                    zone_index=1, include_timestamps=include_timestamps,
+                result["import_2"] = self._extract_chart_points(
+                    raw_import, zone_index=1, include_timestamps=include_timestamps
                 )
         if meter.get("obis_minus"):
-            result["export"] = await self._fetch_chart(
-                meter["meter_point_id"], meter["obis_minus"], ts,
-                include_timestamps=include_timestamps,
+            raw_export = await self._fetch_chart_raw(
+                meter["meter_point_id"], meter["obis_minus"], ts
             )
-            # Per-zone export for G12w
-            if meter.get("zone_count", 1) > 1:
-                result["export_1"] = await self._fetch_chart(
-                    meter["meter_point_id"], meter["obis_minus"], ts,
-                    zone_index=0, include_timestamps=include_timestamps,
+            result["export"] = self._extract_chart_points(
+                raw_export, zone_index=None, include_timestamps=include_timestamps
+            )
+            if has_zones:
+                result["export_1"] = self._extract_chart_points(
+                    raw_export, zone_index=0, include_timestamps=include_timestamps
                 )
-                result["export_2"] = await self._fetch_chart(
-                    meter["meter_point_id"], meter["obis_minus"], ts,
-                    zone_index=1, include_timestamps=include_timestamps,
+                result["export_2"] = self._extract_chart_points(
+                    raw_export, zone_index=1, include_timestamps=include_timestamps
                 )
 
         _LOGGER.debug(
@@ -468,6 +467,51 @@ class EnergaAPI:
             meters_found.append(meter_obj)
         return meters_found
 
+    @staticmethod
+    def _extract_chart_points(
+        main_chart: list,
+        zone_index: int | None = None,
+        include_timestamps: bool = False,
+    ) -> list:
+        """Extract values (or (value, tm_ms) tuples) from raw mainChart points."""
+        results = []
+        for p in main_chart or []:
+            zones = p.get("zones") or []
+            if zone_index is not None:
+                val = zones[zone_index] if zone_index < len(zones) else None
+                val = val or 0.0
+            else:
+                val = sum(z or 0.0 for z in zones)
+
+            if include_timestamps:
+                tm_ms = int(p.get("tm", 0))
+                results.append((val, tm_ms))
+            else:
+                results.append(val)
+        return results
+
+    async def _fetch_chart_raw(
+        self, meter_id: str, obis: str, timestamp: int
+    ) -> list:
+        """Fetch raw mainChart list once for a meter/OBIS/day."""
+        params = {
+            "meterPoint": meter_id,
+            "type": "DAY",
+            "meterObject": obis,
+            "mainChartDate": str(timestamp),
+        }
+        # Only add token if it exists, otherwise rely on cookies
+        if self._token:
+            params["token"] = self._token
+        try:
+            data = await self._api_get(CHART_ENDPOINT, params=params)
+            return data["response"]["mainChart"]
+        except EnergaTokenExpiredError:
+            raise  # Propagate to coordinator for re-login
+        except Exception as e:
+            _LOGGER.error("Error fetching chart for %s: %s", meter_id, e)
+            return []
+
     async def _fetch_chart(
         self, meter_id: str, obis: str, timestamp: int,
         zone_index: int | None = None, include_timestamps: bool = False,
@@ -483,40 +527,10 @@ class EnergaAPI:
                                instead of just values. Used for statistics
                                to correctly handle DST transitions (#26).
         """
-        params = {
-            "meterPoint": meter_id,
-            "type": "DAY",
-            "meterObject": obis,
-            "mainChartDate": str(timestamp),
-        }
-        # Only add token if it exists, otherwise rely on cookies
-        if self._token:
-            params["token"] = self._token
-        try:
-            data = await self._api_get(CHART_ENDPOINT, params=params)
-            results = []
-            for p in data["response"]["mainChart"]:
-                zones = p.get("zones") or []
-                if zone_index is not None:
-                    # Specific zone
-                    val = zones[zone_index] if zone_index < len(zones) else None
-                    val = val or 0.0
-                else:
-                    # Sum all zones (total)
-                    val = sum(z or 0.0 for z in zones)
-
-                if include_timestamps:
-                    # Return (value, timestamp_ms) for DST-safe mapping
-                    tm_ms = int(p.get("tm", 0))
-                    results.append((val, tm_ms))
-                else:
-                    results.append(val)
-            return results
-        except EnergaTokenExpiredError:
-            raise  # Propagate to coordinator for re-login
-        except Exception as e:
-            _LOGGER.error("Error fetching chart for %s: %s", meter_id, e)
-            return []
+        raw = await self._fetch_chart_raw(meter_id, obis, timestamp)
+        return self._extract_chart_points(
+            raw, zone_index=zone_index, include_timestamps=include_timestamps
+        )
 
     async def _api_get(self, path, params=None):
         for attempt in range(2):
