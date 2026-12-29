@@ -38,6 +38,26 @@ HEADERS = {
 # Spike guard: maximum plausible hourly energy consumption in kWh
 MAX_HOURLY_KWH = 100
 
+# Supported two-zone tariff prefixes (e.g. G12, G12W, G12R, G12N, G12AS, C12A, C12B)
+TWO_ZONE_TARIFFS = ("G12", "G12W", "G12R", "G12N", "G12AS", "C12A", "C12B")
+
+
+def is_two_zone_tariff(tariff: str | None) -> bool:
+    """Return True if tariff name denotes a two-zone Energa tariff.
+
+    Normalizes case and whitespace; matches exact codes or codes followed by
+    a separator (space, hyphen, slash, underscore) so G11/G13 are excluded.
+    """
+    if not tariff:
+        return False
+    normalized = str(tariff).strip().upper()
+    if normalized in TWO_ZONE_TARIFFS:
+        return True
+    for code in TWO_ZONE_TARIFFS:
+        if any(normalized.startswith(code + sep) for sep in (" ", "-", "/", "_")):
+            return True
+    return False
+
 
 def get_price_for_key(
     options: dict, data_key: str, meter_id: str | None = None

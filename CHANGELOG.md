@@ -1,5 +1,19 @@
 # Changelog
 
+## v4.16.4 (2026-12-29)
+
+### Bug Fixes
+- **#45 — Two-zone detection after switching from G11 to G12W:** Added `is_two_zone_tariff()` fallback in `api.py` (`_fetch_all_meters()`). When `lastMeasurements` is empty or incomplete, supported two-zone tariffs (`G12`, `G12W`, `G12R`, `G12N`, `G12AS`, `C12A`, `C12B`) are still detected as 2 zones, while missing meter totals remain `None` (`unknown`).
+- **Docs — Energy Dashboard import cost tracking:** Updated `README.md` and `site/` to use total cost statistics (`stat_cost`: `Panel Energia ... Koszt`) instead of `entity_energy_price` (`Cena Poboru`), which stays at `0.00 PLN` for externally imported statistics.
+
+### Performance & Metadata
+- **#44 — 3x fewer hourly history requests on G12/G12w:** `async_get_history_hourly()` now fetches `mainChart` once per OBIS and splits zones locally (2 requests/day instead of 6).
+- **#44 — Clean background refresh:** Switched startup background task in `sensor.py` to `async_request_refresh()`.
+- **HA Marketplace (2026.11+):** Added `categories: ["energy.meters_monitoring"]` and `connectivity: ["cloud"]` to `manifest.json`.
+
+### Tests
+- Added 20 tests in `tests/test_issue_45_tariff_detection.py` and 1 test in `tests/test_issue_43_startup.py` (151 total passing).
+
 ## v4.16.3 (2026-12-27)
 
 ### 🐛 Bug Fixes

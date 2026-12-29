@@ -14,6 +14,7 @@ from .const import (
     HEADERS,
     LOGIN_ENDPOINT,
     SESSION_ENDPOINT,
+    is_two_zone_tariff,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -448,7 +449,7 @@ class EnergaAPI:
             if total_minus_sum > 0:
                 meter_obj["total_minus"] = total_minus_sum
 
-            # Detect zone count from lastMeasurements
+            # Detect zone count from lastMeasurements, with fallback to tariff name (#45)
             if len(zone_numbers_seen) > 1:
                 meter_obj["zone_count"] = len(zone_numbers_seen)
                 _LOGGER.info(
@@ -456,6 +457,14 @@ class EnergaAPI:
                     serial,
                     mp.get("tariff"),
                     meter_obj["zone_count"],
+                )
+            elif is_two_zone_tariff(mp.get("tariff")):
+                meter_obj["zone_count"] = 2
+                _LOGGER.info(
+                    "Meter %s: multi-zone tariff detected from tariff name (%s, lastMeasurements zones=%s) -> 2 zones",
+                    serial,
+                    mp.get("tariff"),
+                    sorted(zone_numbers_seen),
                 )
 
             for obj in mp.get("meterObjects") or []:
