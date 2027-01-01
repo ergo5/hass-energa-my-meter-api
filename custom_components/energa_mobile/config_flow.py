@@ -2,7 +2,7 @@
 
 import logging
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import aiohttp
 import voluptuous as vol
@@ -31,6 +31,8 @@ from .const import (
     DEFAULT_IMPORT_PRICE_2,
     DEFAULT_PROSUMER_COEFFICIENT,
     DOMAIN,
+    MAX_HISTORY_DAYS,
+    TIMEZONE,
     filter_active_meters,
 )
 
@@ -356,10 +358,21 @@ class EnergaOptionsFlow(config_entries.OptionsFlow):
                 default_date = str(first_meter["contract_date"])
 
         if user_input is not None:
-            start_date = datetime.strptime(user_input["start_date"], "%Y-%m-%d")
-            days = (datetime.now() - start_date).days
-            if days < 1:
-                days = 1
+            parsed_day = datetime.strptime(user_input["start_date"], "%Y-%m-%d").date()
+            today = datetime.now(TIMEZONE).date()
+            earliest = today - timedelta(days=MAX_HISTORY_DAYS - 1)
+            if parsed_day < earliest:
+                _LOGGER.warning(
+                    "History start date %s exceeds %d-day limit; clamping to %s",
+                    parsed_day,
+                    MAX_HISTORY_DAYS,
+                    earliest,
+                )
+                parsed_day = earliest
+            start_date = datetime(
+                parsed_day.year, parsed_day.month, parsed_day.day, tzinfo=TIMEZONE
+            )
+            days = max(1, min((today - parsed_day).days + 1, MAX_HISTORY_DAYS))
 
             # Get active meters - handle token expiry
             try:

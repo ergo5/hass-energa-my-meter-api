@@ -1,6 +1,10 @@
 """Constants for Energa My Meter integration."""
 
+from zoneinfo import ZoneInfo
+
 DOMAIN = "energa_mobile"
+TIMEZONE = ZoneInfo("Europe/Warsaw")
+MAX_HISTORY_DAYS = 365
 CONF_USERNAME = "username"
 CONF_PASSWORD = "password"
 CONF_DEVICE_TOKEN = "device_token"

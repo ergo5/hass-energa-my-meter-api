@@ -3,7 +3,6 @@
 import asyncio
 import logging
 from datetime import datetime
-from zoneinfo import ZoneInfo
 
 import aiohttp
 
@@ -13,7 +12,9 @@ from .const import (
     DATA_ENDPOINT,
     HEADERS,
     LOGIN_ENDPOINT,
+    MAX_HISTORY_DAYS,
     SESSION_ENDPOINT,
+    TIMEZONE,
     is_two_zone_tariff,
 )
 
@@ -119,7 +120,7 @@ class EnergaAPI:
         if not self._meters_data:
             self._meters_data = await self._fetch_all_meters()
 
-        tz = ZoneInfo("Europe/Warsaw")
+        tz = TIMEZONE
         # Construct midnight using datetime constructor (not .replace())
         # to correctly resolve UTC offset on DST transition days (#26)
         today = datetime.now(tz).date()
@@ -132,27 +133,25 @@ class EnergaAPI:
         for meter in self._meters_data:
             m_data = meter.copy()
             if m_data.get("obis_plus"):
-                # Fetch total daily consumption (sum of all zones)
-                vals = await self._fetch_chart(
+                # Fetch once per OBIS and split zones locally (#44-style: 2 calls instead of 4 on G12w)
+                raw_plus = await self._fetch_chart_raw(
                     m_data["meter_point_id"], m_data["obis_plus"], ts
                 )
+                vals = self._extract_chart_points(raw_plus, zone_index=None)
                 m_data["daily_pobor"] = sum(vals)
 
-                # Fetch per-zone daily consumption for G12w
+                # Extract per-zone daily consumption for G12w
                 if m_data.get("zone_count", 1) > 1:
-                    vals_1 = await self._fetch_chart(
-                        m_data["meter_point_id"], m_data["obis_plus"], ts, zone_index=0
-                    )
-                    vals_2 = await self._fetch_chart(
-                        m_data["meter_point_id"], m_data["obis_plus"], ts, zone_index=1
-                    )
+                    vals_1 = self._extract_chart_points(raw_plus, zone_index=0)
+                    vals_2 = self._extract_chart_points(raw_plus, zone_index=1)
                     m_data["daily_pobor_1"] = sum(vals_1)
                     m_data["daily_pobor_2"] = sum(vals_2)
 
             if m_data.get("obis_minus"):
-                vals = await self._fetch_chart(
+                raw_minus = await self._fetch_chart_raw(
                     m_data["meter_point_id"], m_data["obis_minus"], ts
                 )
+                vals = self._extract_chart_points(raw_minus, zone_index=None)
                 m_data["daily_produkcja"] = sum(vals)
 
             _LOGGER.debug(
@@ -185,7 +184,7 @@ class EnergaAPI:
 
         # Construct midnight using datetime constructor (not .replace())
         # to correctly resolve UTC offset on DST transition days (#26).
-        tz = ZoneInfo("Europe/Warsaw")
+        tz = TIMEZONE
         day = date.date() if hasattr(date, 'date') else date
         ts = int(
             datetime(day.year, day.month, day.day, 0, 0, 0,
@@ -245,7 +244,7 @@ class EnergaAPI:
         """
         from datetime import timedelta
 
-        tz = ZoneInfo("Europe/Warsaw")
+        tz = TIMEZONE
         now = datetime.now(tz)
 
         # Default: 30 days ago if no start_date provided
@@ -269,7 +268,7 @@ class EnergaAPI:
 
         # Calculate how many days to fetch
         days_to_fetch = (now.date() - start_date.date()).days + 1
-        days_to_fetch = max(1, min(days_to_fetch, 365))  # Cap at 365 days
+        days_to_fetch = max(1, min(days_to_fetch, MAX_HISTORY_DAYS))  # Cap at 365 days
 
         _LOGGER.debug(
             "Smart fetch for %s: from %s (%d days, zones=%s)",
@@ -397,7 +396,9 @@ class EnergaAPI:
             try:
                 start_ts = (ag.get("dealer") or {}).get("start")
                 if start_ts:
-                    c_date = datetime.fromtimestamp(int(start_ts) / 1000).date()
+                    c_date = datetime.fromtimestamp(
+                        int(start_ts) / 1000, tz=TIMEZONE
+                    ).date()
             except (ValueError, TypeError, OSError):
                 pass
 

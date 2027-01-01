@@ -8,7 +8,6 @@ Supports multi-zone tariffs (G12w: strefa 1 + strefa 2).
 import logging
 from datetime import timedelta
 from typing import override
-from zoneinfo import ZoneInfo
 
 from homeassistant.components.recorder.models import (
     StatisticMeanType,
@@ -42,14 +41,12 @@ from .const import (
     DEFAULT_BALANCE_BASELINE,
     DEFAULT_PROSUMER_COEFFICIENT,
     DOMAIN,
+    TIMEZONE,
     filter_active_meters,
     get_price_for_key,
 )
 
 _LOGGER = logging.getLogger(__name__)
-
-# Timezone for Energa data
-TIMEZONE = ZoneInfo("Europe/Warsaw")
 
 
 async def async_setup_entry(
@@ -512,6 +509,7 @@ class EnergaCoordinator(DataUpdateCoordinator):
         self.entry = entry
         self._hourly_stats: dict = {}  # {meter_id: {"import_1": [...], "import_2": [...], ...}}
         self._pre_fetched_stats: dict = {}  # {entity_id: {"sum": x, "start": dt}}
+        self._last_stats_checked: set[str] = set()  # entity_ids queried in current cycle
         self._meter_totals: dict = {}  # {meter_id: {"import_1": x, "import_2": y, ...}}
         self._fetch_hourly_stats: bool = True
 
@@ -598,7 +596,7 @@ class EnergaCoordinator(DataUpdateCoordinator):
         from homeassistant.helpers import entity_registry as er
         from homeassistant.util import dt as dt_util
 
-        tz = ZoneInfo("Europe/Warsaw")
+        tz = TIMEZONE
         now = dt_datetime.now(tz)
         default_start = now - timedelta(days=30)
 
@@ -627,24 +625,42 @@ class EnergaCoordinator(DataUpdateCoordinator):
             )
             return default_start
 
-        # Query last statistic
+        def _compute_start(last_rec: dict | None):
+            if not last_rec:
+                return None
+            last_ts = last_rec.get("start")
+            if not last_ts:
+                return None
+            if isinstance(last_ts, (int, float)):
+                last_dt = dt_util.utc_from_timestamp(last_ts).astimezone(tz)
+            else:
+                last_dt = last_ts.astimezone(tz)
+            return last_dt, last_dt + timedelta(hours=1)
+
+        # Reuse pre-fetched statistics to avoid a redundant DB/executor query
+        if entity_id in self._last_stats_checked:
+            computed = _compute_start(self._pre_fetched_stats.get(entity_id))
+            if computed is not None:
+                last_dt, start_date = computed
+                _LOGGER.debug(
+                    "Smart fetch for %s (pre-fetched): last_stat=%s, start=%s",
+                    entity_id,
+                    last_dt,
+                    start_date,
+                )
+                return start_date
+            return default_start
+
+        # Fallback query when called without prior _fetch_last_stats_for_meter
         try:
             last_stats = await get_instance(self.hass).async_add_executor_job(
                 get_last_statistics, self.hass, 1, entity_id, True, {"sum"}
             )
 
             if entity_id in last_stats and last_stats[entity_id]:
-                last_ts = last_stats[entity_id][0].get("start")
-                if last_ts:
-                    # Convert to datetime
-                    if isinstance(last_ts, (int, float)):
-                        last_dt = dt_util.utc_from_timestamp(last_ts).astimezone(tz)
-                    else:
-                        last_dt = last_ts.astimezone(tz)
-
-                    # Start from next hour
-                    start_date = last_dt + timedelta(hours=1)
-
+                computed = _compute_start(last_stats[entity_id][0])
+                if computed is not None:
+                    last_dt, start_date = computed
                     _LOGGER.debug(
                         "Smart fetch for %s: last_stat=%s, start=%s",
                         entity_id,
@@ -673,7 +689,7 @@ class EnergaCoordinator(DataUpdateCoordinator):
         return totals.get(data_key, 0.0)
 
     async def _fetch_last_stats_for_meter(self, meter_id: str, has_zones: bool = False):
-        """Pre-fetch last statistics for meter entities (async-safe)."""
+        """Pre-fetch last statistics for meter entities in a single executor job."""
         from homeassistant.components.recorder import get_instance
         from homeassistant.components.recorder.statistics import get_last_statistics
         from homeassistant.helpers import entity_registry as er
@@ -686,37 +702,57 @@ class EnergaCoordinator(DataUpdateCoordinator):
         else:
             suffixes = ["import", "export"]
 
-        for suffix in suffixes:
-            unique_id = f"energa_{meter_id}_{suffix}_stats"
+        uid_to_eid = {
+            entity.unique_id: entity.entity_id
+            for entity in registry.entities.values()
+            if entity.platform == DOMAIN
+        }
+        entity_ids = [
+            uid_to_eid[f"energa_{meter_id}_{suffix}_stats"]
+            for suffix in suffixes
+            if f"energa_{meter_id}_{suffix}_stats" in uid_to_eid
+        ]
+        if not entity_ids:
+            return
 
-            for entity in registry.entities.values():
-                if entity.unique_id == unique_id and entity.platform == DOMAIN:
-                    entity_id = entity.entity_id
+        def _query_batch() -> tuple[dict[str, dict | None], set[str]]:
+            results: dict[str, dict | None] = {}
+            errors: set[str] = set()
+            for eid in entity_ids:
+                try:
+                    last_stats = get_last_statistics(
+                        self.hass,
+                        1,
+                        eid,
+                        True,
+                        {"sum", "start"},
+                    )
+                    records = last_stats.get(eid) if last_stats else None
+                    results[eid] = records[0] if records else None
+                except Exception as err:
+                    _LOGGER.debug("Could not pre-fetch stats for %s: %s", eid, err)
+                    errors.add(eid)
+            return results, errors
 
-                    try:
-                        last_stats = await get_instance(self.hass).async_add_executor_job(
-                            get_last_statistics,
-                            self.hass,
-                            1,
-                            entity_id,
-                            True,
-                            {"sum", "start"},
-                        )
+        results, errors = await get_instance(self.hass).async_add_executor_job(
+            _query_batch
+        )
 
-                        if entity_id in last_stats and last_stats[entity_id]:
-                            self._pre_fetched_stats[entity_id] = last_stats[entity_id][
-                                0
-                            ]
-                            _LOGGER.debug(
-                                "Pre-fetched stats for %s: sum=%.3f",
-                                entity_id,
-                                last_stats[entity_id][0].get("sum", 0),
-                            )
-
-                    except Exception as err:
-                        _LOGGER.debug(
-                            "Could not pre-fetch stats for %s: %s", entity_id, err
-                        )
+        for eid in entity_ids:
+            if eid in errors:
+                self._last_stats_checked.discard(eid)
+                continue
+            self._last_stats_checked.add(eid)
+            rec = results.get(eid)
+            if rec is not None:
+                self._pre_fetched_stats[eid] = rec
+                _LOGGER.debug(
+                    "Pre-fetched stats for %s: sum=%.3f",
+                    eid,
+                    rec.get("sum", 0),
+                )
+            else:
+                self._pre_fetched_stats.pop(eid, None)
 
 
 class EnergaLiveSensor(CoordinatorEntity, SensorEntity):
@@ -943,6 +979,7 @@ class EnergaStatisticsSensor(CoordinatorEntity, SensorEntity):
         self._meter_id = meter_id
         self._data_key = data_key
         self._entry = entry
+        self._serial = str(serial) if serial else str(meter_id)
 
         # Entity attributes
         self._attr_name = name
@@ -996,7 +1033,9 @@ class EnergaStatisticsSensor(CoordinatorEntity, SensorEntity):
 
     def _get_price(self) -> float:
         """Get price for this sensor's zone/type."""
-        return get_price_for_key(dict(self._entry.options), self._data_key, meter_id=self._meter_id)
+        return get_price_for_key(
+            dict(self._entry.options), self._data_key, meter_id=self._serial
+        )
 
     @override
     @callback
@@ -1046,7 +1085,7 @@ class EnergaStatisticsSensor(CoordinatorEntity, SensorEntity):
         )
 
         energy_stats, cost_stats = updater.gather_stats_for_sensor(
-            meter_id=self._meter_id,
+            meter_id=self._serial,
             data_key=self._data_key,
             hourly_data=hourly_data,
             entity_id=self.entity_id,
@@ -1264,5 +1303,7 @@ class EnergaPriceSensor(SensorEntity):
             )
 
         return get_price_for_key(
-            opts, self._data_key, meter_id=self._meter_id
+            opts,
+            self._data_key,
+            meter_id=str(self._serial) if self._serial else str(self._meter_id),
         )

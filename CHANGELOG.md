@@ -1,5 +1,18 @@
 # Changelog
 
+## v4.16.5 (2027-01-01)
+
+### Bug Fixes
+- **Per-meter price lookup by serial:** `EnergaStatisticsSensor` and `EnergaPriceSensor` now resolve per-meter option keys using `meter_serial` (matching how `config_flow.py` saves `meter_{serial}_{key}`) instead of `meter_point_id`.
+- **History import bounds & timezone safety:** Unified `_import_meter_history()` into a single pass across requested + extension days, clamped spans to `MAX_HISTORY_DAYS` (365), guarded future start dates, validated `days` in the `fetch_history` service schema, and centralized `TIMEZONE` (`Europe/Warsaw`) across modules (including `contract_date` parsing).
+
+### Performance
+- **Single chart fetch per OBIS in `async_get_data()`:** Halves daily chart requests for G12/G12w meters by fetching `mainChart` once per OBIS and splitting zones locally.
+- **Batched recorder lookup in `EnergaCoordinator`:** `_fetch_last_stats_for_meter()` queries `get_last_statistics()` in a single executor job and `_get_smart_start_date()` reuses pre-fetched results.
+
+### Tests
+- Added 10 regression tests in `tests/test_optimizations_audit.py` (161 total passing).
+
 ## v4.16.4 (2026-12-29)
 
 ### Bug Fixes

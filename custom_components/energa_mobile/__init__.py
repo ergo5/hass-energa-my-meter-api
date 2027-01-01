@@ -10,7 +10,6 @@ import asyncio
 import logging
 import secrets
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 
 import aiohttp
 import voluptuous as vol
@@ -37,14 +36,15 @@ from .const import (
     CONF_PASSWORD,
     CONF_USERNAME,
     DOMAIN,
+    MAX_HISTORY_DAYS,
     MAX_HOURLY_KWH,
+    TIMEZONE,
     filter_active_meters,
     get_price_for_key,
 )
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = ["sensor"]
-TIMEZONE = ZoneInfo("Europe/Warsaw")
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -114,7 +114,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         days = call.data.get("days", 30)
 
         try:
-            start_date = datetime.strptime(start_date_str, "%Y-%m-%d")
+            parsed_date = datetime.strptime(start_date_str, "%Y-%m-%d").date()
+            start_date = datetime(
+                parsed_date.year, parsed_date.month, parsed_date.day, tzinfo=TIMEZONE
+            )
         except ValueError:
             _LOGGER.error(
                 "Invalid date format: %s (expected YYYY-MM-DD)", start_date_str
@@ -164,7 +167,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         schema=vol.Schema(
             {
                 vol.Required("start_date"): str,
-                vol.Optional("days", default=30): int,
+                vol.Optional("days", default=30): vol.All(
+                    vol.Coerce(int), vol.Range(min=1, max=MAX_HISTORY_DAYS)
+                ),
             }
         ),
     )
@@ -230,20 +235,63 @@ async def _import_meter_history(
     )
 
     try:
-        # Collect all hourly data
-        import_points = []
-        import_1_points = []
-        import_2_points = []
-        export_points = []
-        export_1_points = []
-        export_2_points = []
+        # Collect all hourly data in a single pass (including extension to today
+        # to prevent sum discontinuity with live stats).
+        keys = ["import", "export"]
+        if has_zones:
+            keys.extend(["import_1", "import_2", "export_1", "export_2"])
+        points_by_key: dict[str, list[dict]] = {k: [] for k in keys}
 
-        for day_offset in range(days):
-            target_day = (start_date + timedelta(days=day_offset)).replace(
-                tzinfo=TIMEZONE
+        start_day = start_date.date() if isinstance(start_date, datetime) else start_date
+        today = datetime.now(TIMEZONE).date()
+        clamped_days = max(1, min(int(days), MAX_HISTORY_DAYS))
+        if clamped_days != days:
+            _LOGGER.warning(
+                "Clamping requested history import days from %s to %d for meter %s",
+                days,
+                clamped_days,
+                serial,
             )
-            if target_day.date() > datetime.now(TIMEZONE).date():
-                break
+
+        requested_end = start_day + timedelta(days=clamped_days - 1)
+        if start_day > today:
+            _LOGGER.warning(
+                "Start date %s is in the future (today=%s); nothing to import for %s",
+                start_day,
+                today,
+                serial,
+            )
+            total_days = 0
+        else:
+            if requested_end < today:
+                extra_days = (today - requested_end).days
+                _LOGGER.info(
+                    "Extending import to today (+%d extra days) for sum continuity",
+                    extra_days,
+                )
+                end_day = today
+            else:
+                end_day = min(requested_end, today)
+
+            # Enforce hard cap across requested + extended span
+            if (end_day - start_day).days + 1 > MAX_HISTORY_DAYS:
+                new_start = end_day - timedelta(days=MAX_HISTORY_DAYS - 1)
+                _LOGGER.warning(
+                    "History import range %s..%s exceeds %d days; clamping start to %s",
+                    start_day,
+                    end_day,
+                    MAX_HISTORY_DAYS,
+                    new_start,
+                )
+                start_day = new_start
+
+            total_days = (end_day - start_day).days + 1
+
+        for day_offset in range(total_days):
+            day = start_day + timedelta(days=day_offset)
+            target_day = datetime(
+                day.year, day.month, day.day, 0, 0, 0, tzinfo=TIMEZONE
+            )
 
             # Rate limiting
             await asyncio.sleep(0.5)
@@ -253,177 +301,27 @@ async def _import_meter_history(
                     meter_point_id, target_day, include_timestamps=True
                 )
             except Exception as err:
-                _LOGGER.warning("Failed to fetch day %s: %s", target_day.date(), err)
+                _LOGGER.warning("Failed to fetch day %s: %s", day, err)
                 continue
 
-            # Process import data (total) — use API timestamps (#26)
-            for item in day_data.get("import", []):
-                if isinstance(item, (list, tuple)):
-                    hourly_value, tm_ms = item
-                else:
-                    continue
-                if hourly_value is not None and hourly_value >= 0:
-                    hour_dt = dt_util.as_utc(
-                        datetime.fromtimestamp(tm_ms / 1000, tz=TIMEZONE)
-                    )
-                    import_points.append({"dt": hour_dt, "value": hourly_value})
-
-            if has_zones:
-                for item in day_data.get("import_1", []):
-                    if isinstance(item, (list, tuple)):
-                        hourly_value, tm_ms = item
-                    else:
+            # Process each key using API timestamps (#26)
+            for key in keys:
+                for item in day_data.get(key) or []:
+                    if not isinstance(item, (list, tuple)) or len(item) < 2:
                         continue
+                    hourly_value, tm_ms = item[0], item[1]
                     if hourly_value is not None and hourly_value >= 0:
                         hour_dt = dt_util.as_utc(
                             datetime.fromtimestamp(tm_ms / 1000, tz=TIMEZONE)
                         )
-                        import_1_points.append({"dt": hour_dt, "value": hourly_value})
+                        points_by_key[key].append({"dt": hour_dt, "value": hourly_value})
 
-                for item in day_data.get("import_2", []):
-                    if isinstance(item, (list, tuple)):
-                        hourly_value, tm_ms = item
-                    else:
-                        continue
-                    if hourly_value is not None and hourly_value >= 0:
-                        hour_dt = dt_util.as_utc(
-                            datetime.fromtimestamp(tm_ms / 1000, tz=TIMEZONE)
-                        )
-                        import_2_points.append({"dt": hour_dt, "value": hourly_value})
-
-            # Process export data — use API timestamps (#26)
-            for item in day_data.get("export", []):
-                if isinstance(item, (list, tuple)):
-                    hourly_value, tm_ms = item
-                else:
-                    continue
-                if hourly_value is not None and hourly_value >= 0:
-                    hour_dt = dt_util.as_utc(
-                        datetime.fromtimestamp(tm_ms / 1000, tz=TIMEZONE)
-                    )
-                    export_points.append({"dt": hour_dt, "value": hourly_value})
-
-            # Process zone-specific export data
-            if has_zones:
-                for item in day_data.get("export_1", []):
-                    if isinstance(item, (list, tuple)):
-                        hourly_value, tm_ms = item
-                    else:
-                        continue
-                    if hourly_value is not None and hourly_value >= 0:
-                        hour_dt = dt_util.as_utc(
-                            datetime.fromtimestamp(tm_ms / 1000, tz=TIMEZONE)
-                        )
-                        export_1_points.append({"dt": hour_dt, "value": hourly_value})
-
-                for item in day_data.get("export_2", []):
-                    if isinstance(item, (list, tuple)):
-                        hourly_value, tm_ms = item
-                    else:
-                        continue
-                    if hourly_value is not None and hourly_value >= 0:
-                        hour_dt = dt_util.as_utc(
-                            datetime.fromtimestamp(tm_ms / 1000, tz=TIMEZONE)
-                        )
-                        export_2_points.append({"dt": hour_dt, "value": hourly_value})
-
-        # Extend import to today to prevent sum discontinuity with live stats.
-        # Without this, partial imports (e.g., from March 1) create a gap:
-        # import ends with sum=45, but coordinator already wrote today's stats
-        # starting from sum=0, causing a spike in the Energy Panel.
-        last_imported = start_date + timedelta(days=days - 1)
-        today = datetime.now(TIMEZONE)
-        if last_imported.date() < today.date():
-            extra_start = last_imported + timedelta(days=1)
-            extra_days = (today.date() - extra_start.date()).days + 1
-            _LOGGER.info(
-                "Extending import to today (+%d extra days) for sum continuity",
-                extra_days,
-            )
-            for extra_offset in range(extra_days):
-                target_day = (extra_start + timedelta(days=extra_offset)).replace(
-                    tzinfo=TIMEZONE
-                )
-                if target_day.date() > today.date():
-                    break
-
-                await asyncio.sleep(0.5)
-
-                try:
-                    day_data = await api.async_get_history_hourly(
-                        meter_point_id, target_day, include_timestamps=True
-                    )
-                except Exception as err:
-                    _LOGGER.warning("Failed to fetch extra day %s: %s", target_day.date(), err)
-                    continue
-
-                for item in day_data.get("import", []):
-                    if isinstance(item, (list, tuple)):
-                        hourly_value, tm_ms = item
-                    else:
-                        continue
-                    if hourly_value is not None and hourly_value >= 0:
-                        hour_dt = dt_util.as_utc(
-                            datetime.fromtimestamp(tm_ms / 1000, tz=TIMEZONE)
-                        )
-                        import_points.append({"dt": hour_dt, "value": hourly_value})
-
-                if has_zones:
-                    for item in day_data.get("import_1", []):
-                        if isinstance(item, (list, tuple)):
-                            hourly_value, tm_ms = item
-                        else:
-                            continue
-                        if hourly_value is not None and hourly_value >= 0:
-                            hour_dt = dt_util.as_utc(
-                                datetime.fromtimestamp(tm_ms / 1000, tz=TIMEZONE)
-                            )
-                            import_1_points.append({"dt": hour_dt, "value": hourly_value})
-
-                    for item in day_data.get("import_2", []):
-                        if isinstance(item, (list, tuple)):
-                            hourly_value, tm_ms = item
-                        else:
-                            continue
-                        if hourly_value is not None and hourly_value >= 0:
-                            hour_dt = dt_util.as_utc(
-                                datetime.fromtimestamp(tm_ms / 1000, tz=TIMEZONE)
-                            )
-                            import_2_points.append({"dt": hour_dt, "value": hourly_value})
-
-                for item in day_data.get("export", []):
-                    if isinstance(item, (list, tuple)):
-                        hourly_value, tm_ms = item
-                    else:
-                        continue
-                    if hourly_value is not None and hourly_value >= 0:
-                        hour_dt = dt_util.as_utc(
-                            datetime.fromtimestamp(tm_ms / 1000, tz=TIMEZONE)
-                        )
-                        export_points.append({"dt": hour_dt, "value": hourly_value})
-
-                if has_zones:
-                    for item in day_data.get("export_1", []):
-                        if isinstance(item, (list, tuple)):
-                            hourly_value, tm_ms = item
-                        else:
-                            continue
-                        if hourly_value is not None and hourly_value >= 0:
-                            hour_dt = dt_util.as_utc(
-                                datetime.fromtimestamp(tm_ms / 1000, tz=TIMEZONE)
-                            )
-                            export_1_points.append({"dt": hour_dt, "value": hourly_value})
-
-                    for item in day_data.get("export_2", []):
-                        if isinstance(item, (list, tuple)):
-                            hourly_value, tm_ms = item
-                        else:
-                            continue
-                        if hourly_value is not None and hourly_value >= 0:
-                            hour_dt = dt_util.as_utc(
-                                datetime.fromtimestamp(tm_ms / 1000, tz=TIMEZONE)
-                            )
-                            export_2_points.append({"dt": hour_dt, "value": hourly_value})
+        import_points = points_by_key["import"]
+        export_points = points_by_key["export"]
+        import_1_points = points_by_key.get("import_1", [])
+        import_2_points = points_by_key.get("import_2", [])
+        export_1_points = points_by_key.get("export_1", [])
+        export_2_points = points_by_key.get("export_2", [])
 
         _LOGGER.info(
             "Collected data for meter %s: %d import, %d export%s",
