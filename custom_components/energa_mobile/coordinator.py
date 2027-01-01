@@ -15,7 +15,12 @@ from homeassistant.helpers.update_coordinator import (
 )
 
 from .api import EnergaAuthError, EnergaConnectionError, EnergaTokenExpiredError
-from .const import DOMAIN, TIMEZONE, filter_active_meters
+from .const import DOMAIN, MAX_HISTORY_DAYS, TIMEZONE, filter_active_meters
+from .statistics import (
+    GAP_CHECK_HOURS,
+    QualityStore,
+    detect_gaps_in_window,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -35,9 +40,19 @@ class EnergaCoordinator(DataUpdateCoordinator):
         self.entry = entry
         self._hourly_stats: dict = {}  # {meter_id: {"import_1": [...], "import_2": [...], ...}}
         self._pre_fetched_stats: dict = {}  # {entity_id: {"sum": x, "start": dt}}
+        self._recent_stats: dict[str, list[dict]] = {}  # {entity_id: [rows in last 72h]}
         self._last_stats_checked: set[str] = set()  # entity_ids queried in current cycle
         self._meter_totals: dict = {}  # {meter_id: {"import_1": x, "import_2": y, ...}}
         self._fetch_hourly_stats: bool = True
+
+        entry_id = getattr(entry, "entry_id", None)
+        self.quality_store = QualityStore(
+            hass, str(entry_id) if isinstance(entry_id, str) else "default"
+        )
+        if isinstance(entry_id, str) and isinstance(
+            hass.data.get(DOMAIN, {}).get(entry_id), dict
+        ):
+            hass.data[DOMAIN][entry_id]["quality_store"] = self.quality_store
 
         # Baseline performance metrics (for #46 before/after comparisons)
         self._refresh_count: int = 0
@@ -108,16 +123,29 @@ class EnergaCoordinator(DataUpdateCoordinator):
                     )
                     continue
 
-                # Pre-fetch last statistics for this meter (async-safe)
-                await self._fetch_last_stats_for_meter(meter_id, has_zones)
+                # Load persisted quality markers once (used for gap/estimate reconciliation)
+                await self.quality_store.async_load()
 
-                # Query last_stat_date for this meter (smart fetch)
-                start_date = await self._get_smart_start_date(meter_id, has_zones)
+                # Pre-fetch last statistics and recent 72h window for this meter
+                has_export = bool(meter.get("obis_minus"))
+                await self._fetch_last_stats_for_meter(
+                    meter_id, has_zones, has_export=has_export
+                )
+
+                # Query earliest cursor across all active series + gaps/pending (#46/#47)
+                start_date = await self._get_smart_start_date(
+                    meter_id, has_zones, has_export=has_export
+                )
 
                 try:
-                    stats = await self.api.async_get_hourly_statistics(
-                        meter_id, start_date=start_date
-                    )
+                    try:
+                        stats = await self.api.async_get_hourly_statistics(
+                            meter_id, start_date=start_date, include_metadata=True
+                        )
+                    except TypeError:
+                        stats = await self.api.async_get_hourly_statistics(
+                            meter_id, start_date=start_date
+                        )
                     self._hourly_stats[meter_id] = stats
                 except EnergaTokenExpiredError:
                     raise  # Propagate to outer handler for re-login
@@ -168,8 +196,21 @@ class EnergaCoordinator(DataUpdateCoordinator):
                     hourly_enabled,
                 )
 
-    async def _get_smart_start_date(self, meter_id: str, has_zones: bool = False):
-        """Get start_date based on last imported statistic."""
+    def _active_suffixes(
+        self, has_zones: bool = False, has_export: bool = True
+    ) -> list[str]:
+        if has_zones:
+            return (
+                ["import_1", "import_2", "export_1", "export_2"]
+                if has_export
+                else ["import_1", "import_2"]
+            )
+        return ["import", "export"] if has_export else ["import"]
+
+    async def _get_smart_start_date(
+        self, meter_id: str, has_zones: bool = False, has_export: bool = True
+    ):
+        """Get start_date as earliest cursor across all active series, gaps, and estimates."""
         from homeassistant.components.recorder import get_instance
         from homeassistant.components.recorder.statistics import get_last_statistics
         from homeassistant.helpers import entity_registry as er
@@ -178,27 +219,22 @@ class EnergaCoordinator(DataUpdateCoordinator):
         tz = TIMEZONE
         now = dt_datetime.now(tz)
         default_start = now - timedelta(days=30)
+        earliest_allowed = now - timedelta(days=MAX_HISTORY_DAYS - 1)
 
-        # Find entity_id for this meter's import sensor
         registry = er.async_get(self.hass)
-        entity_id = None
+        uid_to_eid = {
+            entity.unique_id: entity.entity_id
+            for entity in registry.entities.values()
+            if entity.platform == DOMAIN
+        }
+        suffixes = self._active_suffixes(has_zones=has_zones, has_export=has_export)
+        entity_ids = [
+            uid_to_eid[f"energa_{meter_id}_{suffix}_stats"]
+            for suffix in suffixes
+            if f"energa_{meter_id}_{suffix}_stats" in uid_to_eid
+        ]
 
-        # For G12w, check zone 1 sensor; for single zone, check import sensor
-        target_unique_id = (
-            f"energa_{meter_id}_import_1_stats"
-            if has_zones
-            else f"energa_{meter_id}_import_stats"
-        )
-
-        for entity in registry.entities.values():
-            if (
-                entity.unique_id == target_unique_id
-                and entity.platform == DOMAIN
-            ):
-                entity_id = entity.entity_id
-                break
-
-        if not entity_id:
+        if not entity_ids:
             _LOGGER.debug(
                 "No entity found for meter %s, using default 30 days", meter_id
             )
@@ -216,42 +252,79 @@ class EnergaCoordinator(DataUpdateCoordinator):
                 last_dt = last_ts.astimezone(tz)
             return last_dt, last_dt + timedelta(hours=1)
 
-        # Reuse pre-fetched statistics to avoid a redundant DB/executor query
-        if entity_id in self._last_stats_checked:
-            computed = _compute_start(self._pre_fetched_stats.get(entity_id))
-            if computed is not None:
-                last_dt, start_date = computed
-                _LOGGER.debug(
-                    "Smart fetch for %s (pre-fetched): last_stat=%s, start=%s",
-                    entity_id,
-                    last_dt,
-                    start_date,
+        candidate_starts: list[dt_datetime] = []
+        primary_uid = (
+            f"energa_{meter_id}_import_1_stats"
+            if has_zones
+            else f"energa_{meter_id}_import_stats"
+        )
+        primary_eid = uid_to_eid.get(primary_uid)
+
+        # Reuse pre-fetched statistics for every checked active series
+        checked_any = False
+        for eid in entity_ids:
+            if eid in self._last_stats_checked:
+                checked_any = True
+                computed = _compute_start(self._pre_fetched_stats.get(eid))
+                if computed is not None:
+                    last_dt, start_dt = computed
+                    _LOGGER.debug(
+                        "Smart fetch candidate for %s (pre-fetched): last_stat=%s, start=%s",
+                        eid,
+                        last_dt,
+                        start_dt,
+                    )
+                    candidate_starts.append(start_dt)
+
+        if not checked_any and primary_eid:
+            # Fallback query when called without prior _fetch_last_stats_for_meter
+            try:
+                last_stats = await get_instance(self.hass).async_add_executor_job(
+                    get_last_statistics, self.hass, 1, primary_eid, True, {"sum"}
                 )
-                return start_date
+                if last_stats.get(primary_eid):
+                    computed = _compute_start(last_stats[primary_eid][0])
+                    if computed is not None:
+                        last_dt, start_dt = computed
+                        _LOGGER.debug(
+                            "Smart fetch for %s: last_stat=%s, start=%s",
+                            primary_eid,
+                            last_dt,
+                            start_dt,
+                        )
+                        candidate_starts.append(start_dt)
+            except Exception as err:
+                _LOGGER.warning("Failed to query last stats for %s: %s", primary_eid, err)
+
+        # Pull back if there are interior gaps in recent 72h or pending est/incomplete hours
+        recent_for_meter = {
+            eid: self._recent_stats.get(eid, []) for eid in entity_ids
+        }
+        earliest_gap = detect_gaps_in_window(recent_for_meter)
+        if earliest_gap is not None:
+            gap_local = earliest_gap.astimezone(tz)
+            _LOGGER.info(
+                "Detected interior gap for meter %s starting at %s; scheduling reconciliation",
+                meter_id,
+                gap_local,
+            )
+            candidate_starts.append(gap_local)
+
+        earliest_pending = self.quality_store.find_earliest_pending(entity_ids)
+        if earliest_pending is not None:
+            pending_local = earliest_pending.astimezone(tz)
+            _LOGGER.debug(
+                "Pending estimated/incomplete hour for meter %s at %s",
+                meter_id,
+                pending_local,
+            )
+            candidate_starts.append(pending_local)
+
+        if not candidate_starts:
             return default_start
 
-        # Fallback query when called without prior _fetch_last_stats_for_meter
-        try:
-            last_stats = await get_instance(self.hass).async_add_executor_job(
-                get_last_statistics, self.hass, 1, entity_id, True, {"sum"}
-            )
-
-            if last_stats.get(entity_id):
-                computed = _compute_start(last_stats[entity_id][0])
-                if computed is not None:
-                    last_dt, start_date = computed
-                    _LOGGER.debug(
-                        "Smart fetch for %s: last_stat=%s, start=%s",
-                        entity_id,
-                        last_dt,
-                        start_date,
-                    )
-                    return start_date
-
-        except Exception as err:
-            _LOGGER.warning("Failed to query last stats for %s: %s", entity_id, err)
-
-        return default_start
+        start_date = min(candidate_starts)
+        return max(start_date, earliest_allowed)
 
     def get_hourly_stats(self, meter_id: str, data_key: str) -> list:
         """Get hourly statistics for a meter."""
@@ -262,24 +335,32 @@ class EnergaCoordinator(DataUpdateCoordinator):
         """Get pre-fetched last statistics for all entities."""
         return self._pre_fetched_stats
 
+    def get_recent_stats(self, entity_id: str) -> list[dict]:
+        """Get recent 72h recorder rows for an entity."""
+        return list(self._recent_stats.get(entity_id, []))
+
+    def get_quality_store(self) -> QualityStore:
+        """Get persisted hourly quality store for this entry."""
+        return self.quality_store
+
     def get_meter_total(self, meter_id: str, data_key: str) -> float:
         """Get meter total reading from API data."""
         totals = self._meter_totals.get(meter_id, {})
         return totals.get(data_key, 0.0)
 
-    async def _fetch_last_stats_for_meter(self, meter_id: str, has_zones: bool = False):
-        """Pre-fetch last statistics for meter entities in a single executor job."""
+    async def _fetch_last_stats_for_meter(
+        self, meter_id: str, has_zones: bool = False, has_export: bool = True
+    ):
+        """Pre-fetch last statistics and recent 72h window in a single executor job."""
         from homeassistant.components.recorder import get_instance
-        from homeassistant.components.recorder.statistics import get_last_statistics
+        from homeassistant.components.recorder.statistics import (
+            get_last_statistics,
+            statistics_during_period,
+        )
         from homeassistant.helpers import entity_registry as er
 
         registry = er.async_get(self.hass)
-
-        # Determine which suffixes to check
-        if has_zones:
-            suffixes = ["import_1", "import_2", "export_1", "export_2"]
-        else:
-            suffixes = ["import", "export"]
+        suffixes = self._active_suffixes(has_zones=has_zones, has_export=has_export)
 
         uid_to_eid = {
             entity.unique_id: entity.entity_id
@@ -294,7 +375,12 @@ class EnergaCoordinator(DataUpdateCoordinator):
         if not entity_ids:
             return
 
-        def _query_batch() -> tuple[dict[str, dict | None], set[str]]:
+        window_end = dt_datetime.now(TIMEZONE)
+        window_start = window_end - timedelta(hours=GAP_CHECK_HOURS)
+
+        def _query_batch() -> tuple[
+            dict[str, dict | None], set[str], dict[str, list[dict]]
+        ]:
             results: dict[str, dict | None] = {}
             errors: set[str] = set()
             for eid in entity_ids:
@@ -311,9 +397,33 @@ class EnergaCoordinator(DataUpdateCoordinator):
                 except Exception as err:
                     _LOGGER.debug("Could not pre-fetch stats for %s: %s", eid, err)
                     errors.add(eid)
-            return results, errors
 
-        results, errors = await get_instance(self.hass).async_add_executor_job(
+            recent_map: dict[str, list[dict]] = {}
+            try:
+                period_res = statistics_during_period(
+                    self.hass,
+                    window_start,
+                    window_end,
+                    entity_ids,
+                    "hour",
+                    None,
+                    {"sum", "state"},
+                )
+                if isinstance(period_res, dict):
+                    for eid in entity_ids:
+                        rows = period_res.get(eid)
+                        if isinstance(rows, list):
+                            recent_map[eid] = rows
+            except Exception as err:
+                _LOGGER.debug(
+                    "Could not fetch recent %dh window for %s: %s",
+                    GAP_CHECK_HOURS,
+                    meter_id,
+                    err,
+                )
+            return results, errors, recent_map
+
+        results, errors, recent_map = await get_instance(self.hass).async_add_executor_job(
             _query_batch
         )
 
@@ -332,3 +442,7 @@ class EnergaCoordinator(DataUpdateCoordinator):
                 )
             else:
                 self._pre_fetched_stats.pop(eid, None)
+            if eid in recent_map:
+                self._recent_stats[eid] = recent_map[eid]
+            elif rec is None:
+                self._recent_stats.pop(eid, None)

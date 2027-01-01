@@ -1,5 +1,16 @@
 # Changelog
 
+## v4.18.0 (2027-01-01)
+
+### Bug Fixes & Refactoring (#46, #47)
+- **Unified `statistics.py` pipeline:** Both manual `fetch_history` imports and automatic coordinator updates now share `reconcile_statistics_series()` (conservative DST duplicate merging, monotonic sum recalculation on gap healing and confirmed corrections, and idempotent no-op re-imports).
+- **Real zero vs inactive zone vs missing vs estimate (#47):** `api.py` now preserves `est`, `cplt`, `0.0` (confirmed zero), `null` (`inactive_zone` / `missing`), and genuine `0.0` meter totals in `lastMeasurements` instead of coercing missing values to `0.0`.
+- **Distinct fetch errors:** Added `EnergaChartFetchError` with `raise_on_error=True` for statistics fetches so HTTP/parse errors are retried instead of masquerading as empty days.
+- **Per-series smart cursor & automatic gap/estimate healing:** `EnergaCoordinator` now inspects all active series (`import`/`export`), detects interior gaps within the last 72 hours in a single batched executor job, and persists compact hourly quality markers via HA `Store` (`QualityStore`, cleaned up in `async_remove_entry()`). Confirmed measurements are never overwritten by missing, incomplete, or estimated points.
+
+### Tests
+- Added comprehensive `#47` and reconciliation tests in `tests/test_pr2_statistics_quality.py`.
+
 ## v4.17.1 (2027-01-01)
 
 ### Performance (#46)

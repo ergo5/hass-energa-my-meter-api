@@ -1,36 +1,37 @@
-"""
-Data updater for Energa My Meter - Smart Statistics.
+"""Data updater shim for Energa My Meter.
 
-Forward-only calculation: adds hourly values to last known sum (or 0).
-Guarantees monotonically increasing, non-negative sums.
+Delegates reconciliation, DST deduplication, and quality guards to the
+unified statistics pipeline in ``statistics.py`` (#46, #47).
 """
 
 import logging
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.util import dt as dt_util
 
-from .const import (
-    MAX_HOURLY_KWH,
-    get_price_for_key,
-)
+from .const import get_price_for_key
+from .statistics import PointQuality, QualityStore, reconcile_statistics_series
 
 _LOGGER = logging.getLogger(__name__)
 
 
 class EnergaDataUpdater:
-    """Handle incremental statistics updates for Energa sensors."""
+    """Handle incremental and gap-reconciling statistics updates."""
 
     def __init__(
         self,
         hass: HomeAssistant,
         entry: ConfigEntry,
         pre_fetched_stats: dict | None = None,
+        recent_stats: dict[str, list[dict]] | None = None,
+        quality_store: QualityStore | None = None,
     ) -> None:
         self.hass = hass
         self.entry = entry
         self._pre_fetched_stats = pre_fetched_stats or {}
+        self._recent_stats = recent_stats or {}
+        self._quality_store = quality_store
+        self.last_quality_updates: dict[int, str] = {}
 
     def gather_stats_for_sensor(
         self,
@@ -39,111 +40,66 @@ class EnergaDataUpdater:
         hourly_data: list[dict],
         entity_id: str,
     ) -> tuple[list, list]:
-        """Build statistics for import into recorder.
-
-        Always uses forward calculation: adds hourly values to last known sum.
-        Starts from sum=0 when no existing stats are available.
-        """
+        """Reconcile hourly data into monotonic energy and cost statistics."""
+        self.last_quality_updates = {}
         if not hourly_data:
             _LOGGER.debug("No hourly data for %s", entity_id)
             return [], []
 
-        # Get price for cost calculation
         price = get_price_for_key(dict(self.entry.options), data_key, meter_id=meter_id)
 
-        # Forward calculation - from last known sum or 0
         pre_fetched = self._pre_fetched_stats.get(entity_id)
+        recent = list(self._recent_stats.get(entity_id) or [])
+        anchor_sum = (
+            float(pre_fetched["sum"])
+            if pre_fetched and pre_fetched.get("sum") is not None
+            else 0.0
+        )
 
-        if pre_fetched and pre_fetched.get("sum") is not None:
-            energy_stats = self._forward_calculation(
-                hourly_data, pre_fetched, entity_id
-            )
-        else:
-            # First run or after stats clear - start from 0
-            energy_stats = self._forward_calculation(
-                hourly_data, {"sum": 0, "start": None}, entity_id
-            )
+        # Include pre_fetched as baseline record when recent window is empty
+        existing_records = recent if recent else ([pre_fetched] if pre_fetched else [])
+        existing_qualities = (
+            self._quality_store.get_series(entity_id)
+            if self._quality_store is not None
+            else {}
+        )
 
-        if not energy_stats:
-            return [], []
-
-        # Build cost statistics (derived from energy sum)
-        cost_stats = []
-        for stat in energy_stats:
-            hourly_energy = stat["state"] or 0
-            cost_stats.append(
+        normalized_points = []
+        for point in hourly_data:
+            val = point.get("value")
+            quality = point.get("quality")
+            if not quality:
+                if val is None:
+                    quality = PointQuality.MISSING
+                elif point.get("is_estimated"):
+                    quality = PointQuality.ESTIMATED
+                elif point.get("is_complete") is False:
+                    quality = PointQuality.INCOMPLETE
+                else:
+                    quality = PointQuality.MEASURED
+            normalized_points.append(
                 {
-                    "start": stat["start"],
-                    "sum": stat["sum"] * price,
-                    "state": hourly_energy * price,
+                    "dt": point["dt"],
+                    "value": val,
+                    "quality": quality,
                 }
             )
 
+        energy_stats, cost_stats, quality_updates = reconcile_statistics_series(
+            incoming_points=normalized_points,
+            existing_records=existing_records,
+            existing_qualities=existing_qualities,
+            price=price,
+            entity_id=entity_id,
+            anchor_sum=anchor_sum,
+        )
+        self.last_quality_updates = quality_updates
+
         _LOGGER.info(
-            "DataUpdater built %d energy stats, %d cost stats for %s",
+            "DataUpdater built %d energy stats, %d cost stats for %s (quality_updates=%d)",
             len(energy_stats),
             len(cost_stats),
             entity_id,
+            len(quality_updates),
         )
-
         return energy_stats, cost_stats
-
-    def _forward_calculation(
-        self, hourly_data: list[dict], pre_fetched: dict, entity_id: str
-    ) -> list[dict]:
-        """Forward calculation: add hourly values to last known sum.
-
-        Guarantees monotonically increasing sums, consistent with existing stats.
-        Only writes NEW points (after last known stat).
-        """
-        last_sum = pre_fetched.get("sum", 0)
-        last_start = pre_fetched.get("start")
-
-        # Sort oldest first
-        sorted_data = sorted(hourly_data, key=lambda x: x["dt"])
-
-        # Filter: only points AFTER last known stat
-        if last_start is not None:
-            if isinstance(last_start, (int, float)):
-                last_dt = dt_util.utc_from_timestamp(last_start)
-            else:
-                last_dt = last_start
-            sorted_data = [p for p in sorted_data if p["dt"] > last_dt]
-
-        if not sorted_data:
-            _LOGGER.debug(
-                "Forward calc: no new points after last stat for %s", entity_id
-            )
-            return []
-
-        running_sum = last_sum
-        energy_stats = []
-
-        for point in sorted_data:
-            hourly_value = point.get("value") if point.get("value") is not None else 0
-
-            if hourly_value < 0 or hourly_value > MAX_HOURLY_KWH:
-                _LOGGER.warning(
-                    "Spike guard: skipping %.1f kWh for %s", hourly_value, entity_id
-                )
-                continue
-
-            running_sum += hourly_value
-            energy_stats.append(
-                {
-                    "start": point["dt"],
-                    "sum": running_sum,
-                    "state": hourly_value,
-                }
-            )
-
-        _LOGGER.debug(
-            "Forward calc for %s: last_sum=%.3f, new_points=%d, final_sum=%.3f",
-            entity_id,
-            last_sum,
-            len(energy_stats),
-            running_sum,
-        )
-
-        return energy_stats
-

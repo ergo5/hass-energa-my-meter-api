@@ -121,7 +121,7 @@ class TestNonBlockingStartup:
 
         assert result == [SAMPLE_G12W_METER]
         api.async_get_hourly_statistics.assert_awaited_once_with(
-            "360074", start_date="2026-12-01"
+            "360074", start_date="2026-12-01", include_metadata=True
         )
         assert coord._hourly_stats["360074"] == fake_stats
 
@@ -187,7 +187,7 @@ class TestNonBlockingStartup:
             # Now run the scheduled background coroutine and verify hourly stats ARE fetched
             asyncio.run(coro)
             api.async_get_hourly_statistics.assert_awaited_once_with(
-                "360074", start_date="2026-12-01"
+                "360074", start_date="2026-12-01", include_metadata=True
             )
 
     def test_g12w_history_hourly_fetches_once_per_obis(self):

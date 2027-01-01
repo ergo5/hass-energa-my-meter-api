@@ -796,15 +796,17 @@ class EnergaStatisticsSensor(CoordinatorEntity, SensorEntity):
             super()._handle_coordinator_update()
             return
 
-        # Convert coordinator format to DataUpdater format
+        # Convert coordinator format to DataUpdater format (preserving None and quality)
         hourly_data = []
         for point in hourly_stats:
             try:
                 hourly_data.append(
                     {
                         "dt": point["start"],
-                        "value": point.get("state", 0),
+                        "value": point.get("state"),
+                        "quality": point.get("quality"),
                         "is_estimated": point.get("is_estimated", False),
+                        "is_complete": point.get("is_complete", True),
                     }
                 )
             except (KeyError, TypeError) as err:
@@ -815,10 +817,29 @@ class EnergaStatisticsSensor(CoordinatorEntity, SensorEntity):
             super()._handle_coordinator_update()
             return
 
+        from .statistics import QualityStore
+
+        raw_recent = (
+            self.coordinator.get_recent_stats(self.entity_id)
+            if callable(getattr(self.coordinator, "get_recent_stats", None))
+            else None
+        )
+        recent_map = (
+            {self.entity_id: raw_recent} if isinstance(raw_recent, list) else {}
+        )
+        raw_store = (
+            self.coordinator.get_quality_store()
+            if callable(getattr(self.coordinator, "get_quality_store", None))
+            else None
+        )
+        quality_store = raw_store if isinstance(raw_store, QualityStore) else None
+
         updater = EnergaDataUpdater(
             self.hass,
             self._entry,
             pre_fetched_stats=self.coordinator.get_pre_fetched_stats(),
+            recent_stats=recent_map,
+            quality_store=quality_store,
         )
 
         energy_stats, cost_stats = updater.gather_stats_for_sensor(
@@ -827,6 +848,10 @@ class EnergaStatisticsSensor(CoordinatorEntity, SensorEntity):
             hourly_data=hourly_data,
             entity_id=self.entity_id,
         )
+
+        if quality_store is not None and updater.last_quality_updates:
+            if quality_store.update_series(self.entity_id, updater.last_quality_updates):
+                self.hass.async_create_task(quality_store.async_save())
 
         if not energy_stats:
             _LOGGER.debug("DataUpdater returned no stats for %s", self.entity_id)

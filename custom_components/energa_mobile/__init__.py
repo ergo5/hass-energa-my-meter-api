@@ -1,29 +1,24 @@
 """Energa My Meter integration.
 
-Clean rebuild with simplified architecture:
-- Statistics sensors with zone support (G12w: strefa 1 + strefa 2)
-- No self-healing (manual fetch_history service)
-- Active meter filtering
+Architecture:
+- coordinator.py: polling, smart multi-series cursor, baseline metrics
+- statistics.py: unified manual/auto import, quality guards, gap healing
+- services.py: fetch_history service registration and cleanup
+- diagnostics.py: redacted diagnostics and performance telemetry
 """
 
 import asyncio
 import logging
 import secrets
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import aiohttp
-from homeassistant.components import persistent_notification
-from homeassistant.components.recorder.models import (
-    StatisticMeanType,
-    StatisticMetaData,
-)
 from homeassistant.components.recorder.statistics import async_import_statistics
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_CLOSE
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
-from homeassistant.util import dt as dt_util
 
 from .api import (
     EnergaAPI,
@@ -36,12 +31,9 @@ from .const import (
     CONF_PASSWORD,
     CONF_USERNAME,
     DOMAIN,
-    MAX_HISTORY_DAYS,
-    MAX_HOURLY_KWH,
-    TIMEZONE,
-    get_price_for_key,
 )
 from .services import async_register_services, async_unregister_services
+from .statistics import QualityStore, async_import_meter_history
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = ["sensor"]
@@ -93,18 +85,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         raise ConfigEntryNotReady(err) from err
     login_duration_ms = round((time.monotonic() - login_start) * 1000, 1)
 
-    # Store API instance and baseline startup metrics
+    # Store API instance, quality store, and baseline startup metrics
     hass.data.setdefault(DOMAIN, {})
     startup_metrics: dict[str, float | int | None] = {
         "login_duration_ms": login_duration_ms,
         "setup_duration_ms": None,
         "setup_requests": 0,
     }
+    quality_store = QualityStore(hass, entry.entry_id)
     hass.data[DOMAIN][entry.entry_id] = {
         "api": api,
         "session": session,
         "entry": entry,
         "metrics": startup_metrics,
+        "quality_store": quality_store,
     }
 
     # Close session when HA shuts down
@@ -152,12 +146,15 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
         entry_data = hass.data[DOMAIN].pop(entry.entry_id)
-        # Close dedicated session
         if isinstance(entry_data, dict) and "session" in entry_data:
             await entry_data["session"].close()
-        # Unregister service if no more entries remain
         async_unregister_services(hass)
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Clean up persisted per-entry stores when a config entry is deleted."""
+    await QualityStore(hass, entry.entry_id).async_remove()
 
 
 async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -174,376 +171,13 @@ async def _import_meter_history(
     days: int,
     entry: ConfigEntry,
 ) -> None:
-    """Import historical data for a single meter.
-
-    Supports multi-zone tariffs (G12w): imports zone-specific statistics.
-    """
-    meter_point_id = meter["meter_point_id"]
-    meter_id = meter.get("meter_serial", meter_point_id)
-    serial = meter_id
-    has_zones = meter.get("zone_count", 1) > 1
-
-    _LOGGER.info(
-        "Starting history import for meter %s (%d days from %s, zones=%s)",
-        serial,
-        days,
-        start_date.date(),
-        has_zones,
+    """Delegate manual history import to the unified statistics pipeline."""
+    await async_import_meter_history(
+        hass=hass,
+        api=api,
+        meter=meter,
+        start_date=start_date,
+        days=days,
+        entry=entry,
+        import_fn=async_import_statistics,
     )
-
-    persistent_notification.async_create(
-        hass,
-        f"Rozpoczęto pobieranie historii dla licznika {serial}\n"
-        f"Zakres: {days} dni od {start_date.date()}"
-        + (f"\nTaryfa wielostrefowa: {meter.get('tariff')}" if has_zones else ""),
-        title="Energa: Import Historii",
-        notification_id=f"energa_import_{meter_id}",
-    )
-
-    try:
-        # Collect all hourly data in a single pass (including extension to today
-        # to prevent sum discontinuity with live stats).
-        keys = ["import", "export"]
-        if has_zones:
-            keys.extend(["import_1", "import_2", "export_1", "export_2"])
-        points_by_key: dict[str, list[dict]] = {k: [] for k in keys}
-
-        start_day = start_date.date() if isinstance(start_date, datetime) else start_date
-        today = datetime.now(TIMEZONE).date()
-        clamped_days = max(1, min(int(days), MAX_HISTORY_DAYS))
-        if clamped_days != days:
-            _LOGGER.warning(
-                "Clamping requested history import days from %s to %d for meter %s",
-                days,
-                clamped_days,
-                serial,
-            )
-
-        requested_end = start_day + timedelta(days=clamped_days - 1)
-        if start_day > today:
-            _LOGGER.warning(
-                "Start date %s is in the future (today=%s); nothing to import for %s",
-                start_day,
-                today,
-                serial,
-            )
-            total_days = 0
-        else:
-            if requested_end < today:
-                extra_days = (today - requested_end).days
-                _LOGGER.info(
-                    "Extending import to today (+%d extra days) for sum continuity",
-                    extra_days,
-                )
-                end_day = today
-            else:
-                end_day = min(requested_end, today)
-
-            # Enforce hard cap across requested + extended span
-            if (end_day - start_day).days + 1 > MAX_HISTORY_DAYS:
-                new_start = end_day - timedelta(days=MAX_HISTORY_DAYS - 1)
-                _LOGGER.warning(
-                    "History import range %s..%s exceeds %d days; clamping start to %s",
-                    start_day,
-                    end_day,
-                    MAX_HISTORY_DAYS,
-                    new_start,
-                )
-                start_day = new_start
-
-            total_days = (end_day - start_day).days + 1
-
-        for day_offset in range(total_days):
-            day = start_day + timedelta(days=day_offset)
-            target_day = datetime(
-                day.year, day.month, day.day, 0, 0, 0, tzinfo=TIMEZONE
-            )
-
-            # Rate limiting
-            await asyncio.sleep(0.5)
-
-            try:
-                day_data = await api.async_get_history_hourly(
-                    meter_point_id, target_day, include_timestamps=True
-                )
-            except Exception as err:
-                _LOGGER.warning("Failed to fetch day %s: %s", day, err)
-                continue
-
-            # Process each key using API timestamps (#26)
-            for key in keys:
-                for item in day_data.get(key) or []:
-                    if not isinstance(item, (list, tuple)) or len(item) < 2:
-                        continue
-                    hourly_value, tm_ms = item[0], item[1]
-                    if hourly_value is not None and hourly_value >= 0:
-                        hour_dt = dt_util.as_utc(
-                            datetime.fromtimestamp(tm_ms / 1000, tz=TIMEZONE)
-                        )
-                        points_by_key[key].append({"dt": hour_dt, "value": hourly_value})
-
-        import_points = points_by_key["import"]
-        export_points = points_by_key["export"]
-        import_1_points = points_by_key.get("import_1", [])
-        import_2_points = points_by_key.get("import_2", [])
-        export_1_points = points_by_key.get("export_1", [])
-        export_2_points = points_by_key.get("export_2", [])
-
-        _LOGGER.info(
-            "Collected data for meter %s: %d import, %d export%s",
-            serial,
-            len(import_points),
-            len(export_points),
-            (
-                f", imp_z1={len(import_1_points)}, imp_z2={len(import_2_points)}"
-                f", exp_z1={len(export_1_points)}, exp_z2={len(export_2_points)}"
-            )
-            if has_zones
-            else "",
-        )
-
-        async def build_statistics(
-            points: list, entity_suffix: str, entry: ConfigEntry
-        ) -> int:
-            if not points:
-                return 0
-
-            # Get price from config options
-            price = get_price_for_key(dict(entry.options), entity_suffix, meter_id=str(serial))
-
-            # Forward calculation - sort oldest first
-            points.sort(key=lambda x: x["dt"])
-
-            # Merge duplicate UTC timestamps (DST spring-forward gap:
-            # local 02:00 doesn't exist, so hour_idx 2 and 3 both map
-            # to the same UTC hour after as_utc() conversion)
-            merged: list[dict] = []
-            for point in points:
-                if merged and merged[-1]["dt"] == point["dt"]:
-                    merged[-1]["value"] += point["value"]
-                    _LOGGER.debug(
-                        "DST dedup: merged %.3f kWh into %s (total %.3f)",
-                        point["value"], point["dt"], merged[-1]["value"],
-                    )
-                else:
-                    merged.append(dict(point))
-            points = merged
-
-            # Map entity suffix to sensor name
-            suffix_to_name = {
-                "import": "panel_energia_zuzycie",
-                "import_1": "panel_energia_strefa_1",
-                "import_2": "panel_energia_strefa_2",
-                "export": "panel_energia_produkcja",
-                "export_1": "panel_energia_produkcja_strefa_1",
-                "export_2": "panel_energia_produkcja_strefa_2",
-            }
-            energy_sensor_name = suffix_to_name.get(
-                entity_suffix, f"panel_{entity_suffix}"
-            )
-            entity_id = f"sensor.energa_{meter_id}_{energy_sensor_name}"
-
-            # Pre-fetch last statistic before start of imported points to anchor running_sum
-            running_sum = 0.0
-            first_point_dt = points[0]["dt"]
-
-            try:
-                from homeassistant.components.recorder import get_instance
-                from homeassistant.components.recorder.statistics import (
-                    get_last_statistics,
-                    statistics_during_period,
-                )
-
-                # Query stats in 48-hour window prior to first_point_dt
-                window_start = first_point_dt - timedelta(hours=48)
-                prev_stats = await get_instance(hass).async_add_executor_job(
-                    statistics_during_period,
-                    hass,
-                    window_start,
-                    first_point_dt,
-                    [entity_id],
-                    "hour",
-                    None,
-                    {"sum"},
-                )
-                if prev_stats and entity_id in prev_stats and prev_stats[entity_id]:
-                    valid_prev = [
-                        r
-                        for r in prev_stats[entity_id]
-                        if r.get("sum") is not None
-                        and (
-                            (
-                                isinstance(r["start"], (int, float))
-                                and dt_util.utc_from_timestamp(r["start"])
-                                < first_point_dt
-                            )
-                            or (
-                                isinstance(r["start"], datetime)
-                                and r["start"] < first_point_dt
-                            )
-                        )
-                    ]
-                    if valid_prev:
-                        running_sum = float(valid_prev[-1]["sum"])
-                        _LOGGER.info(
-                            "Anchored %s import sum to %.3f kWh from previous record before %s",
-                            entity_id,
-                            running_sum,
-                            first_point_dt,
-                        )
-                elif running_sum == 0.0:
-                    last_stats = await get_instance(hass).async_add_executor_job(
-                        get_last_statistics,
-                        hass,
-                        1,
-                        entity_id,
-                        True,
-                        {"sum", "start"},
-                    )
-                    if last_stats.get(entity_id):
-                        last_rec = last_stats[entity_id][0]
-                        last_st = last_rec.get("start")
-                        if last_st is not None:
-                            last_dt = (
-                                dt_util.utc_from_timestamp(last_st)
-                                if isinstance(last_st, (int, float))
-                                else last_st
-                            )
-                            if last_dt < first_point_dt:
-                                running_sum = float(last_rec.get("sum", 0.0))
-                                _LOGGER.info(
-                                    "Anchored %s import sum to %.3f kWh from last known record at %s",
-                                    entity_id,
-                                    running_sum,
-                                    last_dt,
-                                )
-            except Exception as err:
-                _LOGGER.warning("Could not anchor statistics sum for %s: %s", entity_id, err)
-
-            statistics = []
-
-            for point in points:
-                hourly_value = point["value"]
-
-                # Spike guard: skip anomalous values (same as data_updater)
-                if hourly_value < 0 or hourly_value > MAX_HOURLY_KWH:
-                    _LOGGER.warning(
-                        "Import spike guard: skipping %.1f kWh for %s at %s",
-                        hourly_value, serial, point["dt"],
-                    )
-                    continue
-
-                running_sum += hourly_value
-                statistics.append(
-                    {
-                        "start": point["dt"],
-                        "sum": running_sum,
-                        "state": hourly_value,
-                    }
-                )
-
-            # Build cost statistics
-            cost_statistics = []
-            for stat in statistics:
-                hourly_energy = stat["state"] or 0
-                hourly_cost = hourly_energy * price
-                cost_sum = stat["sum"] * price
-                cost_statistics.append(
-                    {
-                        "start": stat["start"],
-                        "sum": cost_sum,
-                        "state": hourly_cost,
-                    }
-                )
-
-            # Import energy statistics
-            metadata = StatisticMetaData(
-                source="recorder",
-                statistic_id=entity_id,
-                name=None,
-                unit_of_measurement="kWh",
-                has_mean=False,
-                has_sum=True,
-                mean_type=StatisticMeanType.NONE,
-                unit_class="energy",
-            )
-
-            async_import_statistics(hass, metadata, statistics)
-            _LOGGER.info(
-                "Imported %d energy statistics for %s", len(statistics), entity_id
-            )
-
-            # Import cost statistics
-            cost_entity_id = f"{entity_id}_cost"
-            cost_name_map = {
-                "import": "Panel Energia Zużycie Koszt",
-                "import_1": "Panel Energia Strefa 1 Koszt",
-                "import_2": "Panel Energia Strefa 2 Koszt",
-                "export": "Panel Energia Produkcja Rekompensata",
-                "export_1": "Panel Energia Produkcja Strefa 1 Rekompensata",
-                "export_2": "Panel Energia Produkcja Strefa 2 Rekompensata",
-            }
-            cost_name = cost_name_map.get(entity_suffix, f"Koszt {entity_suffix}")
-
-            cost_metadata = StatisticMetaData(
-                source="recorder",
-                statistic_id=cost_entity_id,
-                name=cost_name,
-                unit_of_measurement="PLN",
-                has_mean=False,
-                has_sum=True,
-                mean_type=StatisticMeanType.NONE,
-                unit_class=None,
-            )
-
-            async_import_statistics(hass, cost_metadata, cost_statistics)
-            _LOGGER.info(
-                "Imported %d cost statistics for %s (price: %.4f PLN/kWh)",
-                len(cost_statistics),
-                cost_entity_id,
-                price,
-            )
-
-            return len(statistics)
-
-        # Build and import statistics
-        if has_zones:
-            count_1 = await build_statistics(import_1_points, "import_1", entry)
-            count_2 = await build_statistics(import_2_points, "import_2", entry)
-            count_exp1 = await build_statistics(export_1_points, "export_1", entry)
-            count_exp2 = await build_statistics(export_2_points, "export_2", entry)
-            total_count = count_1 + count_2 + count_exp1 + count_exp2
-
-            persistent_notification.async_create(
-                hass,
-                f"Zakończono import dla licznika {serial}\n"
-                f"Zaimportowano {total_count} punktów danych\n"
-                f"(Import S1: {count_1}, S2: {count_2}, "
-                f"Export S1: {count_exp1}, S2: {count_exp2})",
-                title="Energa: Sukces",
-                notification_id=f"energa_import_{meter_id}",
-            )
-        else:
-            count_import = await build_statistics(import_points, "import", entry)
-            count_export = await build_statistics(export_points, "export", entry)
-            total_count = count_import + count_export
-
-            persistent_notification.async_create(
-                hass,
-                f"Zakończono import dla licznika {serial}\n"
-                f"Zaimportowano {total_count} punktów danych\n"
-                f"(Import: {count_import}, Export: {count_export})",
-                title="Energa: Sukces",
-                notification_id=f"energa_import_{meter_id}",
-            )
-
-        _LOGGER.info("History import complete for %s: %d points", serial, total_count)
-
-    except Exception as err:
-        _LOGGER.error("History import failed for %s: %s", serial, err, exc_info=True)
-        persistent_notification.async_create(
-            hass,
-            f"Błąd importu historii dla {serial}: {err}",
-            title="Energa: Błąd",
-            notification_id=f"energa_import_{meter_id}",
-        )

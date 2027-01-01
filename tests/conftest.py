@@ -19,6 +19,7 @@ _HA_MODULES = [
     "homeassistant.helpers.entity",
     "homeassistant.helpers.entity_platform",
     "homeassistant.helpers.frame",
+    "homeassistant.helpers.storage",
     "homeassistant.components",
     "homeassistant.components.sensor",
     "homeassistant.components.recorder",
