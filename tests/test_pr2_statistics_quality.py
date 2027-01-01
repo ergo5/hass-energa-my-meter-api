@@ -273,6 +273,45 @@ class TestQualityAndReconciliation:
         )
         assert no_gap is None
 
+    def test_inactive_zone_recorded_without_fake_zero_and_ignored_by_gap_detector(self):
+        h15, h16, h17, h18 = (
+            _dt(2026, 12, 31, 15),
+            _dt(2026, 12, 31, 16),
+            _dt(2026, 12, 31, 17),
+            _dt(2026, 12, 31, 18),
+        )
+        existing = [
+            {"start": h15, "state": 0.0, "sum": 10.0},
+            {"start": h18, "state": 0.0, "sum": 10.0},
+        ]
+        incoming = [
+            {"dt": h16, "value": None, "quality": PointQuality.INACTIVE_ZONE},
+            {"dt": h17, "value": None, "quality": PointQuality.INACTIVE_ZONE},
+            {"dt": h15, "value": None, "quality": PointQuality.INACTIVE_ZONE},  # blocked by existing measured row
+        ]
+        e_stats, c_stats, q_upd = reconcile_statistics_series(
+            incoming, existing, {}, price=1.0, entity_id="sensor.exp2"
+        )
+        assert e_stats == []
+        assert c_stats == []
+        assert q_upd == {
+            int(h16.timestamp()): PointQuality.INACTIVE_ZONE,
+            int(h17.timestamp()): PointQuality.INACTIVE_ZONE,
+        }
+        assert (
+            detect_gaps_in_window(
+                {"sensor.exp2": existing},
+                known_inactive_by_eid={"sensor.exp2": set(q_upd.keys())},
+            )
+            is None
+        )
+        # If one of the hours is truly missing (not inactive), gap is still flagged
+        partial_gap = detect_gaps_in_window(
+            {"sensor.exp2": existing},
+            known_inactive_by_eid={"sensor.exp2": {int(h16.timestamp())}},
+        )
+        assert partial_gap == h17.astimezone(partial_gap.tzinfo)
+
 
 class TestQualityStoreAndCoordinatorCursor:
     """QualityStore persistence pruning and multi-series coordinator cursor."""

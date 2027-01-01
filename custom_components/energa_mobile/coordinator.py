@@ -297,10 +297,16 @@ class EnergaCoordinator(DataUpdateCoordinator):
                 _LOGGER.warning("Failed to query last stats for %s: %s", primary_eid, err)
 
         # Pull back if there are interior gaps in recent 72h or pending est/incomplete hours
+        # (ignoring hours already recorded as INACTIVE_ZONE in QualityStore).
         recent_for_meter = {
             eid: self._recent_stats.get(eid, []) for eid in entity_ids
         }
-        earliest_gap = detect_gaps_in_window(recent_for_meter)
+        known_inactive_for_meter = {
+            eid: self.quality_store.get_inactive_hours(eid) for eid in entity_ids
+        }
+        earliest_gap = detect_gaps_in_window(
+            recent_for_meter, known_inactive_by_eid=known_inactive_for_meter
+        )
         if earliest_gap is not None:
             gap_local = earliest_gap.astimezone(tz)
             _LOGGER.info(

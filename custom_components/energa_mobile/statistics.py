@@ -83,6 +83,7 @@ _SHORT_CODE = {
     PointQuality.MEASURED: "m",
     PointQuality.ESTIMATED: "e",
     PointQuality.INCOMPLETE: "i",
+    PointQuality.INACTIVE_ZONE: "z",
 }
 _FROM_SHORT_CODE = {v: k for k, v in _SHORT_CODE.items()}
 
@@ -91,6 +92,7 @@ _NUMERIC_QUALITIES = {
     PointQuality.ESTIMATED,
     PointQuality.INCOMPLETE,
 }
+_STORED_QUALITIES = _NUMERIC_QUALITIES | {PointQuality.INACTIVE_ZONE}
 
 
 def can_overwrite_quality(existing: str | None, incoming: str | None) -> bool:
@@ -204,9 +206,13 @@ def reconcile_statistics_series(
     """
     merged = merge_dst_duplicate_points(incoming_points)
     valid_incoming: list[dict[str, Any]] = []
+    inactive_hours: list[int] = []
     for pt in merged:
         val = pt["value"]
         quality = pt["quality"]
+        if quality == PointQuality.INACTIVE_ZONE and val is None:
+            inactive_hours.append(_hour_key(pt["dt"]))
+            continue
         if val is None or quality not in _NUMERIC_QUALITIES:
             continue
         if val < 0 or val > max_hourly_kwh:
@@ -219,7 +225,7 @@ def reconcile_statistics_series(
             continue
         valid_incoming.append(pt)
 
-    if not valid_incoming:
+    if not valid_incoming and not inactive_hours:
         return [], [], {}
 
     qual_map = dict(existing_qualities or {})
@@ -241,6 +247,15 @@ def reconcile_statistics_series(
 
     quality_updates: dict[int, str] = {}
     earliest_changed_key: int | None = None
+
+    # Record known inactive-zone hours (never write fake 0.0 rows to Recorder,
+    # never overwrite existing numeric rows, and prevent false gap-healing loops)
+    for hkey in inactive_hours:
+        if hkey not in timeline and qual_map.get(hkey) != PointQuality.INACTIVE_ZONE:
+            quality_updates[hkey] = PointQuality.INACTIVE_ZONE
+
+    if not valid_incoming:
+        return [], [], quality_updates
 
     for pt in valid_incoming:
         hkey = _hour_key(pt["dt"])
@@ -324,15 +339,18 @@ def reconcile_statistics_series(
 
 def detect_gaps_in_window(
     records_by_eid: dict[str, list[dict[str, Any]]],
+    known_inactive_by_eid: dict[str, set[int]] | None = None,
 ) -> datetime | None:
     """Return earliest interior missing hour across active series, if any.
 
-    Trailing hours not yet published by the operator are ignored; only gaps
-    strictly between a series' own first and last recorded hour are flagged.
+    Trailing hours not yet published by the operator and hours already known
+    to be ``INACTIVE_ZONE`` are ignored so multi-zone alternation never
+    triggers false gap-healing loops.
     """
     earliest_gap: int | None = None
+    inactive_map = known_inactive_by_eid or {}
 
-    for records in records_by_eid.values():
+    for eid, records in records_by_eid.items():
         keys = sorted(
             {
                 _hour_key(_to_utc_dt(r["start"]))
@@ -342,12 +360,20 @@ def detect_gaps_in_window(
         )
         if len(keys) < 2:
             continue
+        known_inactive = inactive_map.get(eid) or set()
         for i in range(1, len(keys)):
             if keys[i] - keys[i - 1] > 3600:
-                gap_key = keys[i - 1] + 3600
-                if earliest_gap is None or gap_key < earliest_gap:
-                    earliest_gap = gap_key
-                break
+                gap_key = None
+                h = keys[i - 1] + 3600
+                while h < keys[i]:
+                    if h not in known_inactive:
+                        gap_key = h
+                        break
+                    h += 3600
+                if gap_key is not None:
+                    if earliest_gap is None or gap_key < earliest_gap:
+                        earliest_gap = gap_key
+                    break
 
     if earliest_gap is None:
         return None
@@ -403,7 +429,7 @@ class QualityStore:
                     for k, code in hour_map.items():
                         try:
                             q = _FROM_SHORT_CODE.get(code, code)
-                            if q in _NUMERIC_QUALITIES:
+                            if q in _STORED_QUALITIES:
                                 parsed[int(k)] = q
                         except (TypeError, ValueError):
                             continue
@@ -415,6 +441,14 @@ class QualityStore:
         """Return known quality markers for a statistic_id."""
         return dict(self._series.get(statistic_id, {}))
 
+    def get_inactive_hours(self, statistic_id: str) -> set[int]:
+        """Return epoch-hour keys known to be inactive_zone for a statistic_id."""
+        return {
+            hkey
+            for hkey, q in self._series.get(statistic_id, {}).items()
+            if q == PointQuality.INACTIVE_ZONE
+        }
+
     def update_series(self, statistic_id: str, updates: dict[int, str]) -> bool:
         """Merge quality updates for a statistic_id; return True if modified."""
         if not updates:
@@ -422,7 +456,7 @@ class QualityStore:
         target = self._series.setdefault(statistic_id, {})
         changed = False
         for hkey, q in updates.items():
-            if q not in _NUMERIC_QUALITIES:
+            if q not in _STORED_QUALITIES:
                 continue
             if target.get(hkey) != q:
                 target[hkey] = q
@@ -444,7 +478,7 @@ class QualityStore:
         return dt_util.utc_from_timestamp(earliest)
 
     def _prune(self) -> dict[str, dict[str, str]]:
-        """Keep all pending (e/i) hours plus confirmed (m) within retention window."""
+        """Keep all pending (e/i) hours plus confirmed/inactive (m/z) within retention window."""
         cutoff = int(
             (datetime.now(TIMEZONE) - timedelta(days=QUALITY_RETENTION_DAYS)).timestamp()
         )
@@ -453,7 +487,11 @@ class QualityStore:
             kept = {
                 str(hkey): _SHORT_CODE[q]
                 for hkey, q in hour_map.items()
-                if q in _SHORT_CODE and (q != PointQuality.MEASURED or hkey >= cutoff)
+                if q in _SHORT_CODE
+                and (
+                    q in (PointQuality.ESTIMATED, PointQuality.INCOMPLETE)
+                    or hkey >= cutoff
+                )
             }
             if kept:
                 serialized[sid] = kept

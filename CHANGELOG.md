@@ -1,5 +1,10 @@
 # Changelog
 
+## v4.18.1 (2027-01-01)
+
+### Bug Fixes (#46, #47)
+- **Persist `inactive_zone` markers (`z`) in `QualityStore`:** Prevents false gap-healing loops on multi-zone meters (G12w) where inactive-zone hours intentionally have no fake `0.0` row in Recorder (caught live on Lab during `v4.18.0` verification). `detect_gaps_in_window()` now ignores known `INACTIVE_ZONE` hours while still allowing confirmed measurements to override them.
+
 ## v4.18.0 (2027-01-01)
 
 ### Bug Fixes & Refactoring (#46, #47)
