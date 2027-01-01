@@ -1,5 +1,14 @@
 # Changelog
 
+## v4.17.1 (2027-01-01)
+
+### Performance (#46)
+- **Avoid redundant synchronous refresh during HA setup:** Changed `async_add_entities(sensors, update_before_add=True)` to `update_before_add=False` in `sensor.py` so `CoordinatorEntity` does not trigger an extra 5-request coordinator refresh inside setup (startup drops from 10 → 5 requests and 3 → 2 refreshes on G12w).
+- **Reuse today's raw `mainChart` within the same cycle:** `EnergaAPI.async_get_data()` now caches non-empty raw today `mainChart` payloads in a single-cycle dict (cleared on `force_refresh=True` and popped on consumption), and `async_get_hourly_statistics()` consumes them via `use_cache=True` for `target_date == today`. Regular hourly refreshes drop from 5 → 3 requests on G12w.
+
+### Tests
+- Added regression tests in `tests/test_v4171_perf.py`.
+
 ## v4.17.0 (2027-01-01)
 
 ### Refactoring & Diagnostics (#46)

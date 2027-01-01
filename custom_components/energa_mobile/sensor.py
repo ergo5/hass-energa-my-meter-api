@@ -447,7 +447,9 @@ async def async_setup_entry(
             for s in sensors
         ],
     )
-    async_add_entities(sensors, update_before_add=True)
+    # Entities are CoordinatorEntity / option-backed; avoid triggering a
+    # synchronous coordinator refresh inside setup (preserves #43).
+    async_add_entities(sensors, update_before_add=False)
 
     # Fetch hourly statistics in the background so HA startup finishes quickly (#43)
     if meters_to_process:

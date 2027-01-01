@@ -56,6 +56,9 @@ class EnergaAPI:
         self._api_error = None  # Last non-null error from API
         self._request_count: int = 0
         self._last_login_duration_ms: float | None = None
+        # Single-cycle cache for raw today mainChart payloads:
+        # {(str(meter_point_id), obis, ts_ms): raw_list}
+        self._chart_cache: dict[tuple[str, str, int], list] = {}
 
     def get_metrics(self) -> dict[str, Any]:
         """Return non-sensitive API client metrics."""
@@ -137,6 +140,7 @@ class EnergaAPI:
     async def async_get_data(self, force_refresh: bool = False) -> list[dict]:
         if force_refresh:
             self._meters_data = []
+            self._chart_cache.clear()
         if not self._meters_data:
             self._meters_data = await self._fetch_all_meters()
 
@@ -152,11 +156,14 @@ class EnergaAPI:
         updated_meters = []
         for meter in self._meters_data:
             m_data = meter.copy()
+            mp_key = str(m_data["meter_point_id"])
             if m_data.get("obis_plus"):
                 # Fetch once per OBIS and split zones locally (#44-style: 2 calls instead of 4 on G12w)
                 raw_plus = await self._fetch_chart_raw(
                     m_data["meter_point_id"], m_data["obis_plus"], ts
                 )
+                if raw_plus:
+                    self._chart_cache[(mp_key, m_data["obis_plus"], ts)] = raw_plus
                 vals = self._extract_chart_points(raw_plus, zone_index=None)
                 m_data["daily_pobor"] = sum(vals)
 
@@ -171,6 +178,8 @@ class EnergaAPI:
                 raw_minus = await self._fetch_chart_raw(
                     m_data["meter_point_id"], m_data["obis_minus"], ts
                 )
+                if raw_minus:
+                    self._chart_cache[(mp_key, m_data["obis_minus"], ts)] = raw_minus
                 vals = self._extract_chart_points(raw_minus, zone_index=None)
                 m_data["daily_produkcja"] = sum(vals)
 
@@ -187,7 +196,11 @@ class EnergaAPI:
         return updated_meters
 
     async def async_get_history_hourly(
-        self, meter_point_id, date: datetime, include_timestamps: bool = False
+        self,
+        meter_point_id,
+        date: datetime,
+        include_timestamps: bool = False,
+        use_cache: bool = False,
     ):
         meter = next(
             (m for m in self._meters_data if m["meter_point_id"] == meter_point_id),
@@ -213,11 +226,24 @@ class EnergaAPI:
 
         result = {"import": [], "export": []}
         has_zones = meter.get("zone_count", 1) > 1
+        mp_key = str(meter["meter_point_id"])
+
+        async def _get_chart(obis: str) -> list:
+            if use_cache:
+                cached = self._chart_cache.pop((mp_key, obis, ts), None)
+                if cached is not None:
+                    _LOGGER.debug(
+                        "Reusing cached mainChart for %s (%s, ts=%s)",
+                        mp_key,
+                        obis,
+                        ts,
+                    )
+                    return cached
+            return await self._fetch_chart_raw(meter["meter_point_id"], obis, ts)
+
         if meter.get("obis_plus"):
             # Fetch once per OBIS and split zones locally (#44: 3x fewer requests on G12w)
-            raw_import = await self._fetch_chart_raw(
-                meter["meter_point_id"], meter["obis_plus"], ts
-            )
+            raw_import = await _get_chart(meter["obis_plus"])
             result["import"] = self._extract_chart_points(
                 raw_import, zone_index=None, include_timestamps=include_timestamps
             )
@@ -229,9 +255,7 @@ class EnergaAPI:
                     raw_import, zone_index=1, include_timestamps=include_timestamps
                 )
         if meter.get("obis_minus"):
-            raw_export = await self._fetch_chart_raw(
-                meter["meter_point_id"], meter["obis_minus"], ts
-            )
+            raw_export = await _get_chart(meter["obis_minus"])
             result["export"] = self._extract_chart_points(
                 raw_export, zone_index=None, include_timestamps=include_timestamps
             )
@@ -314,9 +338,17 @@ class EnergaAPI:
             if day_offset > 0:
                 await asyncio.sleep(0.3)
 
-            day_data = await self.async_get_history_hourly(
-                meter_point_id, target_date, include_timestamps=True
-            )
+            if target_date.date() == now.date():
+                day_data = await self.async_get_history_hourly(
+                    meter_point_id,
+                    target_date,
+                    include_timestamps=True,
+                    use_cache=True,
+                )
+            else:
+                day_data = await self.async_get_history_hourly(
+                    meter_point_id, target_date, include_timestamps=True
+                )
 
             # Process each data key — use API-provided timestamps
             # instead of computing from array index (#26).
