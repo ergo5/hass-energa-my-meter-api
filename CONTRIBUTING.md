@@ -21,3 +21,11 @@ If you encounter a bug, please include:
 - Home Assistant version
 - Integration version
 - Relevant log entries (Settings → System → Logs, filter by `energa`)
+
+## Community & Star Etiquette
+
+- **Never** add star prompts, popups, notifications, or UI nudges inside Home Assistant (`custom_components/energa_mobile/`).
+- Keep star requests subtle and limited to:
+  1. `README.md` (single short note),
+  2. GitHub release notes (one closing line on major/minor releases),
+  3. Replies closing resolved issues after a user confirms the fix works.

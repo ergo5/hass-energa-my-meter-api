@@ -6,6 +6,7 @@
 
 
 [![GitHub Release](https://img.shields.io/github/v/release/ergo5/hass-energa-my-meter-api)](https://github.com/ergo5/hass-energa-my-meter-api/releases)
+[![GitHub Stars](https://img.shields.io/github/stars/ergo5/hass-energa-my-meter-api?style=social)](https://github.com/ergo5/hass-energa-my-meter-api/stargazers)
 [![HA Marketplace / HACS](https://img.shields.io/badge/HA_Marketplace_%2F_HACS-Default-41BDF5.svg)](https://github.com/hacs/default)
 [![Website](https://img.shields.io/badge/docs-GitHub_Pages-0ea5e9.svg)](https://ergo5.github.io/hass-energa-my-meter-api/)
 ![API](https://img.shields.io/badge/data_source-Native_API-blue)
@@ -338,6 +339,12 @@ This sensor shows the **activation date of the Mój Licznik mobile app**, not th
 ## 📄 Changelog
 
 See [CHANGELOG.md](CHANGELOG.md) for detailed version history.
+
+---
+
+## ⭐ Support
+
+If this integration saves you time, please consider leaving a [⭐ star on GitHub](https://github.com/ergo5/hass-energa-my-meter-api) — it helps other Energa users find it.
 
 ---
 
