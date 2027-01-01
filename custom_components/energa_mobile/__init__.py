@@ -9,10 +9,10 @@ Clean rebuild with simplified architecture:
 import asyncio
 import logging
 import secrets
+import time
 from datetime import datetime, timedelta
 
 import aiohttp
-import voluptuous as vol
 from homeassistant.components import persistent_notification
 from homeassistant.components.recorder.models import (
     StatisticMeanType,
@@ -21,7 +21,7 @@ from homeassistant.components.recorder.models import (
 from homeassistant.components.recorder.statistics import async_import_statistics
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_CLOSE
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.util import dt as dt_util
 
@@ -39,9 +39,9 @@ from .const import (
     MAX_HISTORY_DAYS,
     MAX_HOURLY_KWH,
     TIMEZONE,
-    filter_active_meters,
     get_price_for_key,
 )
+from .services import async_register_services, async_unregister_services
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = ["sensor"]
@@ -49,6 +49,8 @@ PLATFORMS = ["sensor"]
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Energa My Meter from config entry."""
+    setup_start = time.monotonic()
+
     # Use dedicated session to avoid clearing cookies on the shared HA session
     session = aiohttp.ClientSession()
 
@@ -63,6 +65,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
 
     # Login to API (with timeout to prevent blocking HA startup)
+    login_start = time.monotonic()
     try:
         await asyncio.wait_for(api.async_login(), timeout=30)
     except asyncio.TimeoutError:
@@ -88,10 +91,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except EnergaConnectionError as err:
         await session.close()
         raise ConfigEntryNotReady(err) from err
+    login_duration_ms = round((time.monotonic() - login_start) * 1000, 1)
 
-    # Store API instance
+    # Store API instance and baseline startup metrics
     hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN][entry.entry_id] = {"api": api, "session": session}
+    startup_metrics: dict[str, float | int | None] = {
+        "login_duration_ms": login_duration_ms,
+        "setup_duration_ms": None,
+        "setup_requests": 0,
+    }
+    hass.data[DOMAIN][entry.entry_id] = {
+        "api": api,
+        "session": session,
+        "entry": entry,
+        "metrics": startup_metrics,
+    }
 
     # Close session when HA shuts down
     async def _close_session(_event):
@@ -107,72 +121,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Set up platforms
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
-    # Register fetch_history service
-    async def fetch_history_service(call: ServiceCall) -> None:
-        """Service to manually fetch historical data."""
-        start_date_str = call.data["start_date"]
-        days = call.data.get("days", 30)
-
-        try:
-            parsed_date = datetime.strptime(start_date_str, "%Y-%m-%d").date()
-            start_date = datetime(
-                parsed_date.year, parsed_date.month, parsed_date.day, tzinfo=TIMEZONE
-            )
-        except ValueError:
-            _LOGGER.error(
-                "Invalid date format: %s (expected YYYY-MM-DD)", start_date_str
-            )
-            persistent_notification.async_create(
-                hass,
-                f"Błędny format daty: {start_date_str}",
-                title="Energa: Błąd",
-                notification_id="energa_fetch_error",
-            )
-            return
-
-        # Get fresh meter data
-        try:
-            meters = await api.async_get_data(force_refresh=True)
-        except Exception as err:
-            _LOGGER.error("Failed to fetch meter data: %s", err)
-            persistent_notification.async_create(
-                hass,
-                f"Nie można pobrać danych licznika: {err}",
-                title="Energa: Błąd",
-                notification_id="energa_fetch_error",
-            )
-            return
-
-        # Filter active meters
-        active_meters = filter_active_meters(meters)
-
-        if not active_meters:
-            _LOGGER.warning("No active meters found")
-            persistent_notification.async_create(
-                hass,
-                "Nie znaleziono aktywnych liczników",
-                title="Energa: Ostrzeżenie",
-                notification_id="energa_fetch_warning",
-            )
-            return
-
-        # Process each active meter
-        for meter in active_meters:
-            await _import_meter_history(hass, api, meter, start_date, days, entry)
-
-    hass.services.async_register(
-        DOMAIN,
-        "fetch_history",
-        fetch_history_service,
-        schema=vol.Schema(
-            {
-                vol.Required("start_date"): str,
-                vol.Optional("days", default=30): vol.All(
-                    vol.Coerce(int), vol.Range(min=1, max=MAX_HISTORY_DAYS)
-                ),
-            }
-        ),
+    startup_metrics["setup_duration_ms"] = round(
+        (time.monotonic() - setup_start) * 1000, 1
     )
+    get_api_metrics = getattr(api, "get_metrics", None)
+    if callable(get_api_metrics):
+        api_metrics = get_api_metrics()
+        if isinstance(api_metrics, dict) and isinstance(
+            api_metrics.get("request_count"), (int, float)
+        ):
+            startup_metrics["setup_requests"] = int(api_metrics["request_count"])
+    _LOGGER.debug(
+        "Energa setup completed in %.1f ms (login=%.1f ms, requests=%s)",
+        startup_metrics["setup_duration_ms"],
+        login_duration_ms,
+        startup_metrics["setup_requests"],
+    )
+
+    # Register domain services (idempotent across multiple entries)
+    async_register_services(hass, _import_meter_history)
 
     # Reload integration when options change (e.g. prices updated)
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
@@ -189,8 +156,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if isinstance(entry_data, dict) and "session" in entry_data:
             await entry_data["session"].close()
         # Unregister service if no more entries remain
-        if not hass.data[DOMAIN]:
-            hass.services.async_remove(DOMAIN, "fetch_history")
+        async_unregister_services(hass)
     return unload_ok
 
 

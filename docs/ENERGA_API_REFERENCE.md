@@ -150,24 +150,66 @@ Single-zone tariffs (G11) return a single-element array. The total consumption i
 
 ### Response
 
+Synthetic example of a `DAY` response for a two-zone tariff (`G12W`):
+
 ```json
 {
   "response": {
+    "type": "DAY",
+    "tz": "Europe/Warsaw",
+    "unit": "kWh",
+    "precision": 5,
+    "tariffName": "G12W",
+    "zones": [
+      { "index": 0, "label": "Strefa 1 (dzienna):" },
+      { "index": 1, "label": "Strefa 2 (nocna):" }
+    ],
     "mainChart": [
-      { "zones": [0.05, 0.11] },
-      { "zones": [0.0, 0.101] },
-      ...
+      {
+        "tm": 1700002800000,
+        "zones": [null, 0.0, null],
+        "est": false,
+        "cplt": true,
+        "tarAvg": 0.001
+      },
+      {
+        "tm": 1700006400000,
+        "zones": [0.25, null, null],
+        "est": false,
+        "cplt": true,
+        "tarAvg": 0.42
+      }
     ]
   }
 }
 ```
 
+### Point & Response Fields (verified against live API)
+
+| Field | Location | Type | Meaning |
+|-------|----------|------|---------|
+| `tm` | `mainChart[]` | `int` (ms) | Hour start Unix timestamp in milliseconds (always prefer over array index for DST safety) |
+| `zones` | `mainChart[]` | `(float \| null)[]` | Per-zone consumption/export in kWh; `0.0` denotes a confirmed zero in the **active** zone, while `null` denotes an **inactive** zone (or absent value). Two-zone meters return a 3-element array with `zones[2]` always `null`. |
+| `est` | `mainChart[]` | `bool` | Estimation flag (`false` = confirmed measurement, `true` = operator estimate) |
+| `cplt` | `mainChart[]` | `bool` | Completeness flag (`true` = complete interval, `false` = incomplete/provisional) |
+| `tarAvg` | `mainChart[]` | `float \| null` | Reference tariff average (informational) |
+| `zones` | `response` | `{index, label}[]` | Server-declared zone index and label metadata (useful for dynamic zone mapping beyond G11/G12w) |
+| `tz` | `response` | `str` | Timezone name (observed: `"Europe/Warsaw"`) |
+| `unit` | `response` | `str` | Measurement unit (observed: `"kWh"`) |
+| `precision` | `response` | `int` | Decimal precision reported by API (observed: `5`) |
+| `tariffName` | `response` | `str` | Tariff name returned for the chart request (e.g. `"G12W"`) |
+
 ### Notes
 
-- **24 data points** = complete day (one per hour, 00:00–23:00)
+- **24 data points** = complete standard day (one per hour, 00:00–23:00); **23** on DST spring-forward, **25** on DST fall-back
 - **22–23 data points** = current day (still incomplete)
-- **Empty response** = no data available or inactive meter
-- Export data (`A-` / `1-0:2.8.0`) returns empty for consumer accounts
+- **Empty response** = no data available or inactive meter (note: callers should distinguish temporary HTTP/fetch failures from genuinely empty responses)
+- Export data (`A-` / `1-0:2.8.0`) returns empty for consumer accounts, and for prosumers may lag behind import (`1-0:1.8.0`) — smart-fetch cursors must not rely on a single import series alone
+
+### Observed Behavior & Failure Modes
+
+- **Export vs import lag:** If `1-0:2.8.0` temporarily returns an empty payload (or lags behind `1-0:1.8.0`), advancing a single shared start cursor based only on `import_1` causes a permanent gap in export statistics under strictly forward-only updates.
+- **Confirmed zero vs inactive zone:** On hours with `0.0` export in zone 1, the API explicitly returns `zones: [0.0, null, null]` (not `[null, null, null]`). Converting `null` to `0.0` loses the distinction between an inactive zone, missing data, and a real zero.
 
 ---
 

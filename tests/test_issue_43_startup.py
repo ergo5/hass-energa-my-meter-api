@@ -64,13 +64,16 @@ def sensor_mod():
     old_cls = getattr(upd_mod, "DataUpdateCoordinator", None)
     upd_mod.DataUpdateCoordinator = _FakeDataUpdateCoordinator
 
+    import custom_components.energa_mobile.coordinator as coord_mod
     import custom_components.energa_mobile.sensor as mod
 
+    importlib.reload(coord_mod)
     mod = importlib.reload(mod)
     try:
         yield mod
     finally:
         upd_mod.DataUpdateCoordinator = old_cls
+        importlib.reload(coord_mod)
         importlib.reload(mod)
 
 

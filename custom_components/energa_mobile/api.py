@@ -2,7 +2,9 @@
 
 import asyncio
 import logging
+import time
 from datetime import datetime
+from typing import Any
 
 import aiohttp
 
@@ -52,6 +54,18 @@ class EnergaAPI:
         self._hass = None  # Reference to HA instance for statistics queries
         self._api_warning = None  # Last non-null warning from API
         self._api_error = None  # Last non-null error from API
+        self._request_count: int = 0
+        self._last_login_duration_ms: float | None = None
+
+    def get_metrics(self) -> dict[str, Any]:
+        """Return non-sensitive API client metrics."""
+        return {
+            "request_count": self._request_count,
+            "last_login_duration_ms": self._last_login_duration_ms,
+            "meter_count": len(self._meters_data),
+            "has_token": bool(self._token),
+            "session_closed": bool(getattr(self._session, "closed", False)),
+        }
 
     def set_hass(self, hass):
         """Set Home Assistant instance reference for database queries."""
@@ -62,6 +76,7 @@ class EnergaAPI:
         return any(m.get("zone_count", 1) > 1 for m in self._meters_data)
 
     async def async_login(self) -> bool:
+        login_start = time.monotonic()
         try:
             # Clear old cookies/session state before re-login
             self._session.cookie_jar.clear()
@@ -77,6 +92,7 @@ class EnergaAPI:
                 "password": self._password,
                 "token": self._device_token,
             }
+            self._request_count += 1
             async with self._session.get(
                 f"{BASE_URL}{LOGIN_ENDPOINT}", headers=HEADERS, params=params
             ) as resp:
@@ -104,8 +120,12 @@ class EnergaAPI:
                 self._token = data.get("token") or (data.get("response") or {}).get(
                     "token"
                 )
+                self._last_login_duration_ms = round(
+                    (time.monotonic() - login_start) * 1000, 1
+                )
                 _LOGGER.info(
-                    "Login successful. Token received: %s, Cookies: %d",
+                    "Login successful in %.1f ms. Token received: %s, Cookies: %d",
+                    self._last_login_duration_ms,
                     bool(self._token),
                     len(self._session.cookie_jar),
                 )
@@ -562,6 +582,7 @@ class EnergaAPI:
                 final_params["token"] = self._token
 
             try:
+                self._request_count += 1
                 async with self._session.get(
                     url, headers=HEADERS, params=final_params
                 ) as resp:

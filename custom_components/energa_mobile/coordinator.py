@@ -1,0 +1,334 @@
+"""Data update coordinator for Energa My Meter."""
+
+from __future__ import annotations
+
+import logging
+import time
+from datetime import datetime as dt_datetime
+from datetime import timedelta
+from typing import Any
+
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.update_coordinator import (
+    DataUpdateCoordinator,
+    UpdateFailed,
+)
+
+from .api import EnergaAuthError, EnergaConnectionError, EnergaTokenExpiredError
+from .const import DOMAIN, TIMEZONE, filter_active_meters
+
+_LOGGER = logging.getLogger(__name__)
+
+
+class EnergaCoordinator(DataUpdateCoordinator):
+    """Coordinator for fetching Energa data with smart fetch."""
+
+    def __init__(self, hass: HomeAssistant, api, entry) -> None:
+        """Initialize coordinator."""
+        super().__init__(
+            hass,
+            _LOGGER,
+            name="Energa My Meter",
+            update_interval=timedelta(hours=1),  # Hourly updates
+        )
+        self.api = api
+        self.entry = entry
+        self._hourly_stats: dict = {}  # {meter_id: {"import_1": [...], "import_2": [...], ...}}
+        self._pre_fetched_stats: dict = {}  # {entity_id: {"sum": x, "start": dt}}
+        self._last_stats_checked: set[str] = set()  # entity_ids queried in current cycle
+        self._meter_totals: dict = {}  # {meter_id: {"import_1": x, "import_2": y, ...}}
+        self._fetch_hourly_stats: bool = True
+
+        # Baseline performance metrics (for #46 before/after comparisons)
+        self._refresh_count: int = 0
+        self._initial_refresh_duration_ms: float | None = None
+        self._initial_refresh_requests: int | None = None
+        self._last_refresh_duration_ms: float | None = None
+        self._last_refresh_requests: int = 0
+        self._last_refresh_hourly_stats: bool = False
+
+    def _get_api_request_count(self) -> int:
+        """Return cumulative API request count when supported by the client."""
+        get_metrics = getattr(self.api, "get_metrics", None)
+        if callable(get_metrics):
+            metrics = get_metrics()
+            if isinstance(metrics, dict):
+                count = metrics.get("request_count")
+                if isinstance(count, (int, float)):
+                    return int(count)
+        return 0
+
+    def get_metrics(self) -> dict[str, Any]:
+        """Return non-sensitive coordinator performance metrics."""
+        return {
+            "refresh_count": self._refresh_count,
+            "initial_refresh_duration_ms": self._initial_refresh_duration_ms,
+            "initial_refresh_requests": self._initial_refresh_requests,
+            "last_refresh_duration_ms": self._last_refresh_duration_ms,
+            "last_refresh_requests": self._last_refresh_requests,
+            "last_refresh_hourly_stats": self._last_refresh_hourly_stats,
+            "cached_entity_stats_count": len(self._pre_fetched_stats),
+        }
+
+    async def _async_update_data(self):
+        """Fetch data from API using smart fetch pattern."""
+        is_top_level = not getattr(self, "_retrying", False)
+        start_mono = time.monotonic() if is_top_level else None
+        start_reqs = self._get_api_request_count() if is_top_level else 0
+        hourly_enabled = self._fetch_hourly_stats
+
+        try:
+            # Fetch meter data (force_refresh=True to update total readings
+            # from lastMeasurements on every cycle — fixes #20, #22)
+            meters = await self.api.async_get_data(force_refresh=True)
+
+            # Filter active meters
+            active_meters = filter_active_meters(meters)
+
+            for meter in active_meters:
+                meter_id = meter["meter_point_id"]
+                has_zones = meter.get("zone_count", 1) > 1
+
+                # Store meter totals for reference
+                totals = {
+                    "import": float(meter.get("total_plus", 0) or 0),
+                    "export": float(meter.get("total_minus", 0) or 0),
+                }
+                if has_zones:
+                    totals["import_1"] = float(meter.get("total_plus_1", 0) or 0)
+                    totals["import_2"] = float(meter.get("total_plus_2", 0) or 0)
+                    totals["export_1"] = float(meter.get("total_minus_1", 0) or 0)
+                    totals["export_2"] = float(meter.get("total_minus_2", 0) or 0)
+                self._meter_totals[meter_id] = totals
+
+                if not self._fetch_hourly_stats:
+                    _LOGGER.debug(
+                        "Skipping hourly statistics fetch for %s (deferred to background)",
+                        meter_id,
+                    )
+                    continue
+
+                # Pre-fetch last statistics for this meter (async-safe)
+                await self._fetch_last_stats_for_meter(meter_id, has_zones)
+
+                # Query last_stat_date for this meter (smart fetch)
+                start_date = await self._get_smart_start_date(meter_id, has_zones)
+
+                try:
+                    stats = await self.api.async_get_hourly_statistics(
+                        meter_id, start_date=start_date
+                    )
+                    self._hourly_stats[meter_id] = stats
+                except EnergaTokenExpiredError:
+                    raise  # Propagate to outer handler for re-login
+                except Exception as err:
+                    _LOGGER.warning(
+                        "Failed to fetch hourly stats for %s: %s", meter_id, err
+                    )
+                    self._hourly_stats[meter_id] = {"import": [], "export": []}
+
+            return active_meters
+
+        except EnergaTokenExpiredError:
+            if getattr(self, "_retrying", False):
+                raise UpdateFailed("Token expired again after re-login")
+            _LOGGER.debug("Token expired, attempting re-login")
+            try:
+                await self.api.async_login()
+                self._retrying = True
+                try:
+                    return await self._async_update_data()
+                finally:
+                    self._retrying = False
+            except EnergaAuthError as err:
+                raise UpdateFailed(f"Auth error after token refresh: {err}") from err
+
+        except EnergaConnectionError as err:
+            raise UpdateFailed(f"Connection error: {err}") from err
+
+        except Exception as err:
+            raise UpdateFailed(f"Unexpected error: {err}") from err
+
+        finally:
+            if is_top_level and start_mono is not None:
+                duration_ms = round((time.monotonic() - start_mono) * 1000, 1)
+                requests_used = max(0, self._get_api_request_count() - start_reqs)
+                self._refresh_count += 1
+                self._last_refresh_duration_ms = duration_ms
+                self._last_refresh_requests = requests_used
+                self._last_refresh_hourly_stats = hourly_enabled
+                if self._initial_refresh_duration_ms is None:
+                    self._initial_refresh_duration_ms = duration_ms
+                    self._initial_refresh_requests = requests_used
+                _LOGGER.debug(
+                    "Refresh #%d completed in %.1f ms (%d requests, hourly_stats=%s)",
+                    self._refresh_count,
+                    duration_ms,
+                    requests_used,
+                    hourly_enabled,
+                )
+
+    async def _get_smart_start_date(self, meter_id: str, has_zones: bool = False):
+        """Get start_date based on last imported statistic."""
+        from homeassistant.components.recorder import get_instance
+        from homeassistant.components.recorder.statistics import get_last_statistics
+        from homeassistant.helpers import entity_registry as er
+        from homeassistant.util import dt as dt_util
+
+        tz = TIMEZONE
+        now = dt_datetime.now(tz)
+        default_start = now - timedelta(days=30)
+
+        # Find entity_id for this meter's import sensor
+        registry = er.async_get(self.hass)
+        entity_id = None
+
+        # For G12w, check zone 1 sensor; for single zone, check import sensor
+        target_unique_id = (
+            f"energa_{meter_id}_import_1_stats"
+            if has_zones
+            else f"energa_{meter_id}_import_stats"
+        )
+
+        for entity in registry.entities.values():
+            if (
+                entity.unique_id == target_unique_id
+                and entity.platform == DOMAIN
+            ):
+                entity_id = entity.entity_id
+                break
+
+        if not entity_id:
+            _LOGGER.debug(
+                "No entity found for meter %s, using default 30 days", meter_id
+            )
+            return default_start
+
+        def _compute_start(last_rec: dict | None):
+            if not last_rec:
+                return None
+            last_ts = last_rec.get("start")
+            if not last_ts:
+                return None
+            if isinstance(last_ts, (int, float)):
+                last_dt = dt_util.utc_from_timestamp(last_ts).astimezone(tz)
+            else:
+                last_dt = last_ts.astimezone(tz)
+            return last_dt, last_dt + timedelta(hours=1)
+
+        # Reuse pre-fetched statistics to avoid a redundant DB/executor query
+        if entity_id in self._last_stats_checked:
+            computed = _compute_start(self._pre_fetched_stats.get(entity_id))
+            if computed is not None:
+                last_dt, start_date = computed
+                _LOGGER.debug(
+                    "Smart fetch for %s (pre-fetched): last_stat=%s, start=%s",
+                    entity_id,
+                    last_dt,
+                    start_date,
+                )
+                return start_date
+            return default_start
+
+        # Fallback query when called without prior _fetch_last_stats_for_meter
+        try:
+            last_stats = await get_instance(self.hass).async_add_executor_job(
+                get_last_statistics, self.hass, 1, entity_id, True, {"sum"}
+            )
+
+            if last_stats.get(entity_id):
+                computed = _compute_start(last_stats[entity_id][0])
+                if computed is not None:
+                    last_dt, start_date = computed
+                    _LOGGER.debug(
+                        "Smart fetch for %s: last_stat=%s, start=%s",
+                        entity_id,
+                        last_dt,
+                        start_date,
+                    )
+                    return start_date
+
+        except Exception as err:
+            _LOGGER.warning("Failed to query last stats for %s: %s", entity_id, err)
+
+        return default_start
+
+    def get_hourly_stats(self, meter_id: str, data_key: str) -> list:
+        """Get hourly statistics for a meter."""
+        meter_stats = self._hourly_stats.get(meter_id, {})
+        return meter_stats.get(data_key, [])
+
+    def get_pre_fetched_stats(self) -> dict:
+        """Get pre-fetched last statistics for all entities."""
+        return self._pre_fetched_stats
+
+    def get_meter_total(self, meter_id: str, data_key: str) -> float:
+        """Get meter total reading from API data."""
+        totals = self._meter_totals.get(meter_id, {})
+        return totals.get(data_key, 0.0)
+
+    async def _fetch_last_stats_for_meter(self, meter_id: str, has_zones: bool = False):
+        """Pre-fetch last statistics for meter entities in a single executor job."""
+        from homeassistant.components.recorder import get_instance
+        from homeassistant.components.recorder.statistics import get_last_statistics
+        from homeassistant.helpers import entity_registry as er
+
+        registry = er.async_get(self.hass)
+
+        # Determine which suffixes to check
+        if has_zones:
+            suffixes = ["import_1", "import_2", "export_1", "export_2"]
+        else:
+            suffixes = ["import", "export"]
+
+        uid_to_eid = {
+            entity.unique_id: entity.entity_id
+            for entity in registry.entities.values()
+            if entity.platform == DOMAIN
+        }
+        entity_ids = [
+            uid_to_eid[f"energa_{meter_id}_{suffix}_stats"]
+            for suffix in suffixes
+            if f"energa_{meter_id}_{suffix}_stats" in uid_to_eid
+        ]
+        if not entity_ids:
+            return
+
+        def _query_batch() -> tuple[dict[str, dict | None], set[str]]:
+            results: dict[str, dict | None] = {}
+            errors: set[str] = set()
+            for eid in entity_ids:
+                try:
+                    last_stats = get_last_statistics(
+                        self.hass,
+                        1,
+                        eid,
+                        True,
+                        {"sum", "start"},
+                    )
+                    records = last_stats.get(eid) if last_stats else None
+                    results[eid] = records[0] if records else None
+                except Exception as err:
+                    _LOGGER.debug("Could not pre-fetch stats for %s: %s", eid, err)
+                    errors.add(eid)
+            return results, errors
+
+        results, errors = await get_instance(self.hass).async_add_executor_job(
+            _query_batch
+        )
+
+        for eid in entity_ids:
+            if eid in errors:
+                self._last_stats_checked.discard(eid)
+                continue
+            self._last_stats_checked.add(eid)
+            rec = results.get(eid)
+            if rec is not None:
+                self._pre_fetched_stats[eid] = rec
+                _LOGGER.debug(
+                    "Pre-fetched stats for %s: sum=%.3f",
+                    eid,
+                    rec.get("sum", 0),
+                )
+            else:
+                self._pre_fetched_stats.pop(eid, None)

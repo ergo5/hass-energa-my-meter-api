@@ -77,8 +77,10 @@ def sensor_mod():
         "homeassistant.components.recorder.statistics"
     ]
 
+    import custom_components.energa_mobile.coordinator as coord_mod
     import custom_components.energa_mobile.sensor as mod
 
+    importlib.reload(coord_mod)
     mod = importlib.reload(mod)
     try:
         yield mod
@@ -87,6 +89,7 @@ def sensor_mod():
         upd_mod.DataUpdateCoordinator = old_cls
         helpers_mod.entity_registry = old_er
         components_mod.recorder = old_rec
+        importlib.reload(coord_mod)
         importlib.reload(mod)
 
 

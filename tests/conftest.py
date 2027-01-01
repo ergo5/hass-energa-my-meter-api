@@ -26,6 +26,7 @@ _HA_MODULES = [
     "homeassistant.components.recorder.models.statistics",
     "homeassistant.components.recorder.statistics",
     "homeassistant.components.persistent_notification",
+    "homeassistant.components.diagnostics",
     "homeassistant.const",
     "homeassistant.util",
     "homeassistant.util.dt",
@@ -44,6 +45,19 @@ class _AbortFlow(Exception):
         super().__init__(reason)
 
 sys.modules["homeassistant.data_entry_flow"].AbortFlow = _AbortFlow
+
+# Provide realistic async_redact_data so diagnostics tests verify redaction
+def _async_redact_data(data, to_redact):
+    if isinstance(data, dict):
+        return {
+            k: ("**REDACTED**" if k in to_redact else _async_redact_data(v, to_redact))
+            for k, v in data.items()
+        }
+    if isinstance(data, list):
+        return [_async_redact_data(item, to_redact) for item in data]
+    return data
+
+sys.modules["homeassistant.components.diagnostics"].async_redact_data = _async_redact_data
 
 # Ensure config_entries has the FlowResult type
 sys.modules["homeassistant"].config_entries = sys.modules["homeassistant.config_entries"]

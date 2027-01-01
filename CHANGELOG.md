@@ -1,5 +1,19 @@
 # Changelog
 
+## v4.17.0 (2027-01-01)
+
+### Refactoring & Diagnostics (#46)
+- **Extracted `coordinator.py`:** Moved `EnergaCoordinator` out of `sensor.py` (re-exported from `sensor.py` for backwards compatibility) and added non-sensitive baseline refresh metrics (`refresh_count`, `initial_refresh_duration_ms`, `initial_refresh_requests`, `last_refresh_duration_ms`, `last_refresh_requests`).
+- **Extracted `services.py`:** Moved `fetch_history` service registration and schema handling out of `__init__.py`; registration is now idempotent, iterates all loaded config entries instead of overwriting the previous handler, and unregisters only when the last entry unloads.
+- **Added `diagnostics.py`:** Standard Home Assistant config entry diagnostics with redaction of credentials, tokens, PPE, addresses, meter names, serials (including `meter_{serial}_*` option keys), and meter point IDs. Exposes version, startup/API/coordinator metrics, meter capabilities, and hourly point counts.
+- **API request metrics:** Added `get_metrics()` in `api.py` tracking `request_count` and `last_login_duration_ms` without exposing secrets.
+
+### Docs
+- **Updated `docs/ENERGA_API_REFERENCE.md`:** Documented live-verified `/resources/mchart` fields (`est`, `cplt`, `tarAvg`, `response.zones`, `tz`, `unit`, `precision`, `tariffName`) using synthetic examples only, plus observed export-vs-import lag and `0.0` vs `null` zone semantics (#46, #47).
+
+### Tests
+- Added 6 tests in `tests/test_pr1_modules.py` covering diagnostics redaction, API/coordinator metrics, multi-entry service handling, and invalid-date notifications (167 total passing).
+
 ## v4.16.5 (2027-01-01)
 
 ### Bug Fixes
