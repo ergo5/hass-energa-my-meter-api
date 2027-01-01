@@ -1,5 +1,12 @@
 # Changelog
 
+## v4.18.2 (2027-01-01)
+
+### Bug Fixes & Diagnostics (#46, #47)
+- **Advance smart-fetch cursor past known `inactive_zone` hours:** `EnergaCoordinator._get_smart_start_date()` now uses `max(last_stat, latest_inactive_zone) + 1h` so holidays/weekends running entirely in zone 2 do not force zone 1 to re-fetch the previous day after midnight.
+- **Avoid clearing `_meters_data` before `_fetch_all_meters()` completes:** Fixes transient `meter_count: 0` in diagnostics and preserves cached meter metadata if a refresh fails.
+- **Track `login_count` and `auth_retry_count` in API metrics:** Measures real 401/403 re-login frequency to evaluate session persistence objectively (#46).
+
 ## v4.18.1 (2027-01-01)
 
 ### Bug Fixes (#46, #47)

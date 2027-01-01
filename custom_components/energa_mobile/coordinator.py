@@ -260,7 +260,9 @@ class EnergaCoordinator(DataUpdateCoordinator):
         )
         primary_eid = uid_to_eid.get(primary_uid)
 
-        # Reuse pre-fetched statistics for every checked active series
+        # Reuse pre-fetched statistics for every checked active series, advancing
+        # past known inactive_zone hours so holiday/weekend off-peak days do not
+        # force inactive zones to re-fetch previous days after midnight.
         checked_any = False
         for eid in entity_ids:
             if eid in self._last_stats_checked:
@@ -268,12 +270,25 @@ class EnergaCoordinator(DataUpdateCoordinator):
                 computed = _compute_start(self._pre_fetched_stats.get(eid))
                 if computed is not None:
                     last_dt, start_dt = computed
-                    _LOGGER.debug(
-                        "Smart fetch candidate for %s (pre-fetched): last_stat=%s, start=%s",
-                        eid,
-                        last_dt,
-                        start_dt,
-                    )
+                    inactive_hours = self.quality_store.get_inactive_hours(eid)
+                    cursor = start_dt
+                    while int(cursor.timestamp()) in inactive_hours:
+                        cursor += timedelta(hours=1)
+                    if cursor > start_dt:
+                        _LOGGER.debug(
+                            "Advancing smart fetch cursor for %s past contiguous inactive_zone to %s (last_stat=%s)",
+                            eid,
+                            cursor,
+                            last_dt,
+                        )
+                        start_dt = cursor
+                    else:
+                        _LOGGER.debug(
+                            "Smart fetch candidate for %s (pre-fetched): last_stat=%s, start=%s",
+                            eid,
+                            last_dt,
+                            start_dt,
+                        )
                     candidate_starts.append(start_dt)
 
         if not checked_any and primary_eid:

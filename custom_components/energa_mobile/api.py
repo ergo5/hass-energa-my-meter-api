@@ -60,6 +60,8 @@ class EnergaAPI:
         self._api_error = None  # Last non-null error from API
         self._request_count: int = 0
         self._last_login_duration_ms: float | None = None
+        self._login_count: int = 0
+        self._auth_retry_count: int = 0
         # Single-cycle cache for raw today mainChart payloads:
         # {(str(meter_point_id), obis, ts_ms): raw_list}
         self._chart_cache: dict[tuple[str, str, int], list] = {}
@@ -68,6 +70,8 @@ class EnergaAPI:
         """Return non-sensitive API client metrics."""
         return {
             "request_count": self._request_count,
+            "login_count": self._login_count,
+            "auth_retry_count": self._auth_retry_count,
             "last_login_duration_ms": self._last_login_duration_ms,
             "meter_count": len(self._meters_data),
             "has_token": bool(self._token),
@@ -127,6 +131,7 @@ class EnergaAPI:
                 self._token = data.get("token") or (data.get("response") or {}).get(
                     "token"
                 )
+                self._login_count += 1
                 self._last_login_duration_ms = round(
                     (time.monotonic() - login_start) * 1000, 1
                 )
@@ -143,9 +148,12 @@ class EnergaAPI:
 
     async def async_get_data(self, force_refresh: bool = False) -> list[dict]:
         if force_refresh:
-            self._meters_data = []
             self._chart_cache.clear()
-        if not self._meters_data:
+            # Keep previous _meters_data intact until fetch succeeds (avoids
+            # meter_count=0 races in diagnostics and preserves state on transient errors).
+            meters = await self._fetch_all_meters()
+            self._meters_data = meters
+        elif not self._meters_data:
             self._meters_data = await self._fetch_all_meters()
 
         tz = TIMEZONE
@@ -747,6 +755,7 @@ class EnergaAPI:
                 ) as resp:
                     if resp.status in (401, 403):
                         if attempt == 0:
+                            self._auth_retry_count += 1
                             _LOGGER.debug(
                                 "Token expired (HTTP %d), re-logging in", resp.status
                             )
