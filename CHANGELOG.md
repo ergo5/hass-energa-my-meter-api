@@ -1,5 +1,16 @@
 # Changelog
 
+## v4.19.0 (2027-01-02)
+
+### Features & Bug Fixes (#48A)
+- **Versioned rate engine (`pricing.py`):** Offline date-range-aware tariff resolution per meter, direction (`import`/`export`), zone, and component (`energy`/`distribution`) with explicit precedence `MANUAL > LIVE_API > CATALOG > LEGACY`. Existing flat `entry.options` prices are preserved automatically as open-ended `LEGACY` fallback rates.
+- **True incremental cost accumulation:** Replaced `running_energy_sum * current_price` in `statistics.py` and `data_updater.py` with independent `running_cost_sum += hourly_energy * rate_at(dt_utc)` anchored from the recorder's cost series (`*_cost`). Changing prices today preserves all prior historical costs (2 kWh @ 1 PLN + 3 kWh @ 2 PLN = 8 PLN, including across history repair and restarts).
+- **Incomplete rate safety:** When no rate covers an hour, the cost point is skipped (marked incomplete in logs) instead of writing a misleading `0 PLN`.
+- **Coordinator cost anchoring:** `EnergaCoordinator` now pre-fetches recent `*_cost` records in the same batched `statistics_during_period` executor query.
+
+### Tests
+- Added `#48A` tests in `tests/test_pr3_pricing.py` covering `2×1 + 3×2 = 8 PLN`, history repair, restart anchoring, export pricing, tariff/zone changes, DST transitions, manual override precedence, and incomplete rates.
+
 ## v4.18.2 (2027-01-01)
 
 ### Bug Fixes & Diagnostics (#46, #47)

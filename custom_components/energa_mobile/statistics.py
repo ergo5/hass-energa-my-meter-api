@@ -35,6 +35,11 @@ from .const import (
     TIMEZONE,
     get_price_for_key,
 )
+from .pricing import (
+    RateResolution,
+    build_rate_table_from_options,
+    resolve_rate_at,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -195,14 +200,21 @@ def reconcile_statistics_series(
     entity_id: str,
     anchor_sum: float = 0.0,
     max_hourly_kwh: float = MAX_HOURLY_KWH,
+    cost_anchor_sum: float = 0.0,
+    existing_cost_records: list[dict[str, Any]] | None = None,
+    rate_resolver: Callable[[datetime], RateResolution] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[int, str]]:
     """Reconcile incoming hourly points with existing recorder statistics.
+
+    Costs are summed incrementally per hour using the rate active at that
+    hour's timestamp (never ``running_energy_sum * current_price``) so past
+    costs remain unchanged when prices change (#48A).
 
     Returns ``(energy_stats, cost_stats, quality_updates)`` where:
     - ``energy_stats`` / ``cost_stats`` contain only rows from the earliest
       inserted or corrected hour onward (empty list when nothing changed).
     - ``quality_updates`` maps ``{epoch_hour_int: quality_str}`` for newly
-      written or quality-upgraded hours.
+      written, inactive-zone, or quality-upgraded hours.
     """
     merged = merge_dst_duplicate_points(incoming_points)
     valid_incoming: list[dict[str, Any]] = []
@@ -305,12 +317,24 @@ def reconcile_statistics_series(
     if earliest_changed_key is None:
         return [], [], quality_updates
 
-    # Anchor running sum to the latest existing record strictly before earliest_changed_key
+    # Anchor energy running sum to the latest existing record strictly before earliest_changed_key
     prior_keys = [k for k in timeline if k < earliest_changed_key and timeline[k]["orig_sum"] is not None]
     if prior_keys:
         running_sum = float(timeline[max(prior_keys)]["orig_sum"])
     else:
         running_sum = float(anchor_sum)
+
+    # Anchor cost running sum independently from energy (#48A)
+    cost_sum_by_key: dict[int, float] = {}
+    for rec in existing_cost_records or []:
+        if rec.get("start") is None or rec.get("sum") is None:
+            continue
+        cost_sum_by_key[_hour_key(_to_utc_dt(rec["start"]))] = float(rec["sum"])
+    prior_cost_keys = [k for k in cost_sum_by_key if k < earliest_changed_key]
+    if prior_cost_keys:
+        running_cost_sum = cost_sum_by_key[max(prior_cost_keys)]
+    else:
+        running_cost_sum = float(cost_anchor_sum)
 
     energy_stats: list[dict[str, Any]] = []
     cost_stats: list[dict[str, Any]] = []
@@ -326,13 +350,34 @@ def reconcile_statistics_series(
                 "state": hourly_val,
             }
         )
-        cost_stats.append(
-            {
-                "start": row["dt"],
-                "sum": running_sum * price,
-                "state": hourly_val * price,
-            }
-        )
+        if rate_resolver is not None:
+            resolution = rate_resolver(row["dt"])
+            if resolution.is_complete and resolution.total_pln_per_kwh is not None:
+                hourly_cost = hourly_val * resolution.total_pln_per_kwh
+                running_cost_sum += hourly_cost
+                cost_stats.append(
+                    {
+                        "start": row["dt"],
+                        "sum": running_cost_sum,
+                        "state": hourly_cost,
+                    }
+                )
+            else:
+                _LOGGER.warning(
+                    "Incomplete rate for %s at %s — skipping cost point instead of writing 0 PLN",
+                    entity_id,
+                    row["dt"],
+                )
+        else:
+            hourly_cost = hourly_val * price
+            running_cost_sum += hourly_cost
+            cost_stats.append(
+                {
+                    "start": row["dt"],
+                    "sum": running_cost_sum,
+                    "state": hourly_cost,
+                }
+            )
 
     return energy_stats, cost_stats, quality_updates
 
@@ -689,13 +734,19 @@ async def async_import_meter_history(
                 entity_suffix, f"panel_{entity_suffix}"
             )
             entity_id = f"sensor.energa_{meter_id}_{energy_sensor_name}"
+            cost_entity_id = f"{entity_id}_cost"
+            rate_table = build_rate_table_from_options(
+                dict(entry.options), meter_id=str(serial)
+            )
 
-            # Load existing recorder stats over [first_dt - 48h, last_dt + 48h]
+            # Load existing energy + cost recorder stats over [first_dt - 48h, last_dt + 48h]
             sorted_dts = sorted(p["dt"] for p in points)
             first_point_dt = sorted_dts[0]
             last_point_dt = sorted_dts[-1]
             existing_records: list[dict[str, Any]] = []
+            existing_cost_records: list[dict[str, Any]] = []
             anchor_sum = 0.0
+            cost_anchor_sum = 0.0
 
             try:
                 from homeassistant.components.recorder import get_instance
@@ -711,7 +762,7 @@ async def async_import_meter_history(
                     hass,
                     window_start,
                     window_end,
-                    [entity_id],
+                    [entity_id, cost_entity_id],
                     "hour",
                     None,
                     {"sum", "state"},
@@ -739,6 +790,16 @@ async def async_import_meter_history(
                         if last_rec.get("start") is not None:
                             if _to_utc_dt(last_rec["start"]) < first_point_dt:
                                 anchor_sum = float(last_rec.get("sum", 0.0))
+
+                if prev_stats and prev_stats.get(cost_entity_id):
+                    existing_cost_records = list(prev_stats[cost_entity_id])
+                    valid_cost_prev = [
+                        r
+                        for r in existing_cost_records
+                        if r.get("sum") is not None and _to_utc_dt(r["start"]) < first_point_dt
+                    ]
+                    if valid_cost_prev:
+                        cost_anchor_sum = float(valid_cost_prev[-1]["sum"])
             except Exception as err:
                 _LOGGER.warning(
                     "Could not anchor statistics sum for %s: %s", entity_id, err
@@ -754,6 +815,11 @@ async def async_import_meter_history(
                 price=price,
                 entity_id=entity_id,
                 anchor_sum=anchor_sum,
+                cost_anchor_sum=cost_anchor_sum,
+                existing_cost_records=existing_cost_records,
+                rate_resolver=lambda dt_utc: resolve_rate_at(
+                    rate_table, dt_utc, entity_suffix, meter_id=str(serial)
+                ),
             )
 
             if quality_store is not None and quality_updates:

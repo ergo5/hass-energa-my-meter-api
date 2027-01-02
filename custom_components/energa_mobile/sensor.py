@@ -827,6 +827,23 @@ class EnergaStatisticsSensor(CoordinatorEntity, SensorEntity):
         recent_map = (
             {self.entity_id: raw_recent} if isinstance(raw_recent, list) else {}
         )
+        cost_entity_id = f"{self.entity_id}_cost"
+        raw_recent_cost = (
+            self.coordinator.get_recent_cost_stats(cost_entity_id)
+            if callable(getattr(self.coordinator, "get_recent_cost_stats", None))
+            else None
+        )
+        recent_cost_map = (
+            {cost_entity_id: raw_recent_cost}
+            if isinstance(raw_recent_cost, list)
+            else {}
+        )
+        raw_pre_cost = (
+            self.coordinator.get_pre_fetched_cost_stats()
+            if callable(getattr(self.coordinator, "get_pre_fetched_cost_stats", None))
+            else None
+        )
+        pre_cost_map = raw_pre_cost if isinstance(raw_pre_cost, dict) else {}
         raw_store = (
             self.coordinator.get_quality_store()
             if callable(getattr(self.coordinator, "get_quality_store", None))
@@ -840,6 +857,8 @@ class EnergaStatisticsSensor(CoordinatorEntity, SensorEntity):
             pre_fetched_stats=self.coordinator.get_pre_fetched_stats(),
             recent_stats=recent_map,
             quality_store=quality_store,
+            pre_fetched_cost_stats=pre_cost_map,
+            recent_cost_stats=recent_cost_map,
         )
 
         energy_stats, cost_stats = updater.gather_stats_for_sensor(

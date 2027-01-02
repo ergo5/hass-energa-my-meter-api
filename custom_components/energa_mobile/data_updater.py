@@ -1,7 +1,7 @@
 """Data updater shim for Energa My Meter.
 
-Delegates reconciliation, DST deduplication, and quality guards to the
-unified statistics pipeline in ``statistics.py`` (#46, #47).
+Delegates reconciliation, DST deduplication, quality guards, and incremental
+versioned-rate cost calculation to ``statistics.py`` and ``pricing.py``.
 """
 
 import logging
@@ -10,6 +10,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
 from .const import get_price_for_key
+from .pricing import build_rate_table_from_options, resolve_rate_at
 from .statistics import PointQuality, QualityStore, reconcile_statistics_series
 
 _LOGGER = logging.getLogger(__name__)
@@ -25,12 +26,16 @@ class EnergaDataUpdater:
         pre_fetched_stats: dict | None = None,
         recent_stats: dict[str, list[dict]] | None = None,
         quality_store: QualityStore | None = None,
+        pre_fetched_cost_stats: dict | None = None,
+        recent_cost_stats: dict[str, list[dict]] | None = None,
     ) -> None:
         self.hass = hass
         self.entry = entry
         self._pre_fetched_stats = pre_fetched_stats or {}
         self._recent_stats = recent_stats or {}
         self._quality_store = quality_store
+        self._pre_fetched_cost_stats = pre_fetched_cost_stats or {}
+        self._recent_cost_stats = recent_cost_stats or {}
         self.last_quality_updates: dict[int, str] = {}
 
     def gather_stats_for_sensor(
@@ -40,13 +45,15 @@ class EnergaDataUpdater:
         hourly_data: list[dict],
         entity_id: str,
     ) -> tuple[list, list]:
-        """Reconcile hourly data into monotonic energy and cost statistics."""
+        """Reconcile hourly data into monotonic energy and incremental cost statistics."""
         self.last_quality_updates = {}
         if not hourly_data:
             _LOGGER.debug("No hourly data for %s", entity_id)
             return [], []
 
-        price = get_price_for_key(dict(self.entry.options), data_key, meter_id=meter_id)
+        options = dict(self.entry.options)
+        price = get_price_for_key(options, data_key, meter_id=meter_id)
+        rate_table = build_rate_table_from_options(options, meter_id=meter_id)
 
         pre_fetched = self._pre_fetched_stats.get(entity_id)
         recent = list(self._recent_stats.get(entity_id) or [])
@@ -56,8 +63,21 @@ class EnergaDataUpdater:
             else 0.0
         )
 
-        # Include pre_fetched as baseline record when recent window is empty
+        cost_entity_id = f"{entity_id}_cost"
+        pre_fetched_cost = self._pre_fetched_cost_stats.get(cost_entity_id)
+        recent_cost = list(self._recent_cost_stats.get(cost_entity_id) or [])
+        cost_anchor_sum = (
+            float(pre_fetched_cost["sum"])
+            if pre_fetched_cost and pre_fetched_cost.get("sum") is not None
+            else 0.0
+        )
+
         existing_records = recent if recent else ([pre_fetched] if pre_fetched else [])
+        existing_cost_records = (
+            recent_cost
+            if recent_cost
+            else ([pre_fetched_cost] if pre_fetched_cost else [])
+        )
         existing_qualities = (
             self._quality_store.get_series(entity_id)
             if self._quality_store is not None
@@ -92,6 +112,11 @@ class EnergaDataUpdater:
             price=price,
             entity_id=entity_id,
             anchor_sum=anchor_sum,
+            cost_anchor_sum=cost_anchor_sum,
+            existing_cost_records=existing_cost_records,
+            rate_resolver=lambda dt_utc: resolve_rate_at(
+                rate_table, dt_utc, data_key, meter_id=meter_id
+            ),
         )
         self.last_quality_updates = quality_updates
 

@@ -59,10 +59,17 @@ async def test_history_import_anchors_to_previous_sum_window(mock_hass, mock_ent
         "start": point_dt - timedelta(hours=1),
         "sum": 493.675,
     }
+    prev_cost_rec = {
+        "start": point_dt - timedelta(hours=1),
+        "sum": 550.0,
+    }
 
     async def mock_async_add_executor_job(func, *args, **kwargs):
-        # Handle statistics_during_period
-        return {"sensor.energa_00069839_panel_energia_zuzycie": [prev_rec]}
+        # Handle statistics_during_period returning both energy and cost anchors
+        return {
+            "sensor.energa_00069839_panel_energia_zuzycie": [prev_rec],
+            "sensor.energa_00069839_panel_energia_zuzycie_cost": [prev_cost_rec],
+        }
 
     mock_instance.async_add_executor_job = mock_async_add_executor_job
 
@@ -100,9 +107,9 @@ async def test_history_import_anchors_to_previous_sum_window(mock_hass, mock_ent
     assert round(energy_stats[0]["sum"], 3) == 495.175
     assert energy_stats[0]["state"] == 1.5
 
-    # Cost stats should be derived from anchored sum: 495.175 * 1.0 = 495.175
+    # Cost stats anchor independently from energy sum: 550.0 + (1.5 * 1.0) = 551.5
     cost_stats = imported_calls[1][1]
-    assert round(cost_stats[0]["sum"], 3) == 495.175
+    assert round(cost_stats[0]["sum"], 3) == 551.5
     assert round(cost_stats[0]["state"], 3) == 1.5
 
 

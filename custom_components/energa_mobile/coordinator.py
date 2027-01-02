@@ -40,7 +40,9 @@ class EnergaCoordinator(DataUpdateCoordinator):
         self.entry = entry
         self._hourly_stats: dict = {}  # {meter_id: {"import_1": [...], "import_2": [...], ...}}
         self._pre_fetched_stats: dict = {}  # {entity_id: {"sum": x, "start": dt}}
+        self._pre_fetched_cost_stats: dict = {}  # {cost_entity_id: {"sum": x, "start": dt}}
         self._recent_stats: dict[str, list[dict]] = {}  # {entity_id: [rows in last 72h]}
+        self._recent_cost_stats: dict[str, list[dict]] = {}  # {cost_entity_id: [rows in last 72h]}
         self._last_stats_checked: set[str] = set()  # entity_ids queried in current cycle
         self._meter_totals: dict = {}  # {meter_id: {"import_1": x, "import_2": y, ...}}
         self._fetch_hourly_stats: bool = True
@@ -356,9 +358,17 @@ class EnergaCoordinator(DataUpdateCoordinator):
         """Get pre-fetched last statistics for all entities."""
         return self._pre_fetched_stats
 
+    def get_pre_fetched_cost_stats(self) -> dict:
+        """Get pre-fetched last cost statistics for all entities."""
+        return self._pre_fetched_cost_stats
+
     def get_recent_stats(self, entity_id: str) -> list[dict]:
         """Get recent 72h recorder rows for an entity."""
         return list(self._recent_stats.get(entity_id, []))
+
+    def get_recent_cost_stats(self, cost_entity_id: str) -> list[dict]:
+        """Get recent 72h recorder rows for a cost entity."""
+        return list(self._recent_cost_stats.get(cost_entity_id, []))
 
     def get_quality_store(self) -> QualityStore:
         """Get persisted hourly quality store for this entry."""
@@ -398,9 +408,14 @@ class EnergaCoordinator(DataUpdateCoordinator):
 
         window_end = dt_datetime.now(TIMEZONE)
         window_start = window_end - timedelta(hours=GAP_CHECK_HOURS)
+        cost_entity_ids = [f"{eid}_cost" for eid in entity_ids]
+        all_window_ids = entity_ids + cost_entity_ids
 
         def _query_batch() -> tuple[
-            dict[str, dict | None], set[str], dict[str, list[dict]]
+            dict[str, dict | None],
+            set[str],
+            dict[str, list[dict]],
+            dict[str, list[dict]],
         ]:
             results: dict[str, dict | None] = {}
             errors: set[str] = set()
@@ -420,12 +435,13 @@ class EnergaCoordinator(DataUpdateCoordinator):
                     errors.add(eid)
 
             recent_map: dict[str, list[dict]] = {}
+            recent_cost_map: dict[str, list[dict]] = {}
             try:
                 period_res = statistics_during_period(
                     self.hass,
                     window_start,
                     window_end,
-                    entity_ids,
+                    all_window_ids,
                     "hour",
                     None,
                     {"sum", "state"},
@@ -435,6 +451,10 @@ class EnergaCoordinator(DataUpdateCoordinator):
                         rows = period_res.get(eid)
                         if isinstance(rows, list):
                             recent_map[eid] = rows
+                    for ceid in cost_entity_ids:
+                        rows = period_res.get(ceid)
+                        if isinstance(rows, list):
+                            recent_cost_map[ceid] = rows
             except Exception as err:
                 _LOGGER.debug(
                     "Could not fetch recent %dh window for %s: %s",
@@ -442,11 +462,11 @@ class EnergaCoordinator(DataUpdateCoordinator):
                     meter_id,
                     err,
                 )
-            return results, errors, recent_map
+            return results, errors, recent_map, recent_cost_map
 
-        results, errors, recent_map = await get_instance(self.hass).async_add_executor_job(
-            _query_batch
-        )
+        results, errors, recent_map, recent_cost_map = await get_instance(
+            self.hass
+        ).async_add_executor_job(_query_batch)
 
         for eid in entity_ids:
             if eid in errors:
@@ -467,3 +487,12 @@ class EnergaCoordinator(DataUpdateCoordinator):
                 self._recent_stats[eid] = recent_map[eid]
             elif rec is None:
                 self._recent_stats.pop(eid, None)
+
+            ceid = f"{eid}_cost"
+            c_rows = recent_cost_map.get(ceid)
+            if c_rows:
+                self._recent_cost_stats[ceid] = c_rows
+                self._pre_fetched_cost_stats[ceid] = c_rows[-1]
+            elif rec is None:
+                self._recent_cost_stats.pop(ceid, None)
+                self._pre_fetched_cost_stats.pop(ceid, None)

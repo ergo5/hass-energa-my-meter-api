@@ -193,7 +193,15 @@ class TestQualityAndReconciliation:
             {"dt": h18, "value": 1.0, "quality": PointQuality.MEASURED},
         ]
         e1, c1, q1 = reconcile_statistics_series(
-            incoming_1, existing, {}, price=2.0, entity_id="sensor.test"
+            incoming_1,
+            existing,
+            {},
+            price=2.0,
+            entity_id="sensor.test",
+            existing_cost_records=[
+                {"start": h15, "state": 4.0, "sum": 20.0},
+                {"start": h18, "state": 2.0, "sum": 22.0},
+            ],
         )
         assert [r["start"] for r in e1] == [
             h16.astimezone(e1[0]["start"].tzinfo),
@@ -207,6 +215,7 @@ class TestQualityAndReconciliation:
 
         # Update existing snapshot & quality map
         existing_after_1 = [existing[0], *e1]
+        cost_after_1 = [{"start": h15, "state": 4.0, "sum": 20.0}, *c1]
         qual_after_1 = {int(h15.timestamp()): PointQuality.MEASURED, int(h18.timestamp()): PointQuality.MEASURED, **q1}
 
         # Step 2: Estimate/missing tries to overwrite measured 17:00 and measured 15:00 -> blocked!
@@ -216,7 +225,12 @@ class TestQualityAndReconciliation:
             {"dt": h16, "value": 0.8, "quality": PointQuality.MEASURED},  # upgrades estimated -> measured!
         ]
         e2, c2, q2 = reconcile_statistics_series(
-            incoming_bad, existing_after_1, qual_after_1, price=2.0, entity_id="sensor.test"
+            incoming_bad,
+            existing_after_1,
+            qual_after_1,
+            price=2.0,
+            entity_id="sensor.test",
+            existing_cost_records=cost_after_1,
         )
         assert len(e2) == 3  # 16:00, 17:00, 18:00 recomputed; 15:00 untouched!
         assert [round(r["state"], 3) for r in e2] == [0.8, 0.0, 1.0]
